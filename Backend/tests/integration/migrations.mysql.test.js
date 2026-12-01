@@ -5,72 +5,23 @@
 //   ATLASAI_MIGRATION_TEST_MYSQL='{"host":"127.0.0.1","port":33099,"user":"root","password":"..."}' \
 //     node --test tests/integration/migrations.mysql.test.js
 //
-// The test drops and rebuilds `atlasai` on that server between cases, so it guards itself three
-// ways before touching anything: the server must be on this machine (127.0.0.1 or localhost), the
-// marker database `atlasai_migration_test_marker` must exist (the test creates it only on a server
-// that has no `atlasai` at all), and `atlasai`, if present, must hold no visitor and no
-// conversation. Without the environment variable the tests are skipped.
+// The test drops and rebuilds `atlasai` on that server between cases; throwawayMysql.js guards
+// against any server that is not a throwaway one. Without the environment variable the tests
+// are skipped.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const mysql = require('mysql2/promise');
 const {
   applyMigrations,
   loadMigrations,
   migrationStatus,
   splitStatements
 } = require('../../src/database/migrations');
+const { connect, reset, run, skip } = require('./throwawayMysql');
 
-const settings = process.env.ATLASAI_MIGRATION_TEST_MYSQL ? JSON.parse(process.env.ATLASAI_MIGRATION_TEST_MYSQL) : null;
-const skip = settings ? false : 'ATLASAI_MIGRATION_TEST_MYSQL is not set';
-const MARKER = 'atlasai_migration_test_marker';
 const schemaSql = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'database', 'schema.sql'), 'utf8');
-
-async function connect() {
-  return mysql.createConnection({
-    ...settings,
-    charset: 'utf8mb4',
-    timezone: 'Z',
-    supportBigNumbers: true,
-    bigNumberStrings: true
-  });
-}
-
-async function schemaExists(connection, name) {
-  const [rows] = await connection.query('SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?', [name]);
-  return rows.length > 0;
-}
-
-async function guard(connection) {
-  assert.ok(['127.0.0.1', 'localhost', '::1'].includes(String(settings.host)), 'the test server must be on this machine');
-  const hasAtlasai = await schemaExists(connection, 'atlasai');
-  if (!(await schemaExists(connection, MARKER))) {
-    assert.equal(hasAtlasai, false, 'refusing: this server has an atlasai database and no test marker');
-    await connection.query(`CREATE DATABASE \`${MARKER}\``);
-  }
-  if (hasAtlasai) {
-    for (const table of ['visitors', 'conversations']) {
-      const [found] = await connection.query(
-        'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', ['atlasai', table]
-      );
-      if (!found.length) continue;
-      const [[count]] = await connection.query(`SELECT COUNT(*) AS n FROM \`atlasai\`.\`${table}\``);
-      assert.equal(Number(count.n), 0, `refusing: atlasai.${table} holds rows`);
-    }
-  }
-}
-
-async function reset(connection) {
-  await guard(connection);
-  await connection.query('DROP DATABASE IF EXISTS `atlasai`');
-  await connection.query('CREATE DATABASE `atlasai` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci');
-}
-
-async function run(connection, sql) {
-  for (const statement of splitStatements(sql)) await connection.query(statement.sql);
-}
 
 // The structure of `atlasai` without the ledger: tables, columns, indexes, foreign keys, checks.
 async function snapshot(connection) {

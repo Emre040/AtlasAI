@@ -97,6 +97,21 @@ class RequestEventRepository {
     });
     const values = { ...context.values, ...checked.values };
     await this.db.transaction(async tx => {
+      // The visitor row first, then the request row. Two requests of one visitor that finish at
+      // the same moment (the browser sends several at once) then take turns on the visitor row.
+      // In the other order each first took a shared lock on it (the foreign key check of
+      // request_events.visitor_id), then both waited to make it exclusive for the counter:
+      // ER_LOCK_DEADLOCK. The visitor row is the only row both transactions touch.
+      if (auth?.visitorId) {
+        await tx.execute(
+          `UPDATE ${VISITORS}
+              SET last_seen_unix_ms = GREATEST(last_seen_unix_ms, ?),
+                  request_count = request_count + 1,
+                  revision = revision + 1
+            WHERE id = ?`,
+          [values.received_unix_ms, auth.visitorId]
+        );
+      }
       // route_key is only known once Express has matched the route, so it is filled here.
       await tx.execute(
         `UPDATE ${REQUEST_EVENTS}
@@ -114,16 +129,6 @@ class RequestEventRepository {
           requestEventId
         ]
       );
-      if (auth?.visitorId) {
-        await tx.execute(
-          `UPDATE ${VISITORS}
-              SET last_seen_unix_ms = GREATEST(last_seen_unix_ms, ?),
-                  request_count = request_count + 1,
-                  revision = revision + 1
-            WHERE id = ?`,
-          [values.received_unix_ms, auth.visitorId]
-        );
-      }
     });
     return { adjustments: checked.adjustments };
   }

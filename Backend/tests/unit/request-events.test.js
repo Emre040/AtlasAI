@@ -96,3 +96,15 @@ test('every request gets an id in its response header; a failed write is logged 
   assert.equal(record.error.code, 'WARN_DATA_TRUNCATED');
   assert.match(record.error.sqlMessage, /cf_region_code/);
 });
+
+test('finish takes the visitor row before the request row, so a visitor\'s simultaneous requests cannot deadlock', async () => {
+  const { db, statements } = fakeDb();
+  await new RequestEventRepository(db).finish(11, { values: { response_status: 200, received_unix_ms: 1000 } }, { visitorId: 7 });
+  assert.match(statements[0].sql, /UPDATE `atlasai`\.`visitors`/);
+  assert.match(statements[1].sql, /UPDATE `atlasai`\.`request_events`/);
+
+  const anonymous = fakeDb();
+  await new RequestEventRepository(anonymous.db).finish(12, { values: { response_status: 401, received_unix_ms: 1000 } }, null);
+  assert.equal(anonymous.statements.length, 1);
+  assert.match(anonymous.statements[0].sql, /UPDATE `atlasai`\.`request_events`/);
+});

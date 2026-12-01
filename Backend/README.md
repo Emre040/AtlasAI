@@ -215,31 +215,53 @@ conversation.
 
 ### Evaluation export (research team)
 
-Two read-only endpoints, authenticated by one bearer token and no visitor session:
+Three read-only endpoints, authenticated by one bearer token and no visitor session:
 
     GET /evaluation/export/conversations?since=2026-12-01&limit=500&cursor=<nextCursor>
         -> { conversations: [{ conversationId, title, sharedUnixMs, consentTextVersion }], nextCursor }
     GET /evaluation/export/conversations/<conversationId>
         -> { conversation: { conversationId, title, startedUnixMs, sharedUnixMs, consentTextVersion,
-             messages: [ user: { id, text, createdUnixMs, runs: [{ tool, status, model, rowsFound, error, durationMs }] },
-                         assistant: { id, text, createdUnixMs, inReplyTo, model, feedback } ] } }
+             messages: [
+               user: { id, text, createdUnixMs,
+                       modelCalls: [{ purpose, agent, model, status, tokens: { input, cachedInput, output,
+                                      reasoning, total }, firstTokenMs, totalMs, finishReason, costMicroUsd,
+                                      error, startedUnixMs, ... }],
+                       runs: [{ runId, tool, status, model, arguments, preamble, searchUrl, rowsFound,
+                                validationPassed, attempts, error, durationMs,
+                                steps: [{ sequence, kind, stage, label, message, url, visual, detail, atUnixMs }],
+                                result, summary,
+                                workspace: { workspaceId, workflow, status, request, plan, statusMessage, error,
+                                             artifacts: [{ artifactId, kind, format, name, purpose, sizeBytes,
+                                                           sha256, madeFrom }] } }] },
+               assistant: { id, text, createdUnixMs, inReplyTo, model, feedback } ],
+             otherModelCalls: [ model calls of the conversation tied to no question ] } }
+    GET /evaluation/export/conversations/<conversationId>/workspaces/<workspaceId>/download
+        -> the study's folder as .tar.gz: artifacts/ (data, measurements, analyses, figures), report.md,
+           events.ndjson (its own step log) and context/ (every turn's full model request and reply);
+           scratch/ and symbolic links are left out
     Authorization: Bearer <token>
 
 The first lists the shared conversations, oldest decision first (`since` is a date
 or Unix milliseconds; `limit` 1 to 1000; follow `nextCursor` until it is null). The
-second returns one of them in full. Any conversation that is not shared answers
-404, so nothing else can be read through them.
+second returns one of them in full: every question and answer, every model call made
+for a question, and every tool run with its arguments, each step with its data, the
+full result the model saw and, for a study, its plan and files. The third downloads a
+study's files. Model calls keep no prompt or reply text in the database, only these
+measurements; a study keeps its own turns in full in its `context/` folder. Any
+conversation that is not shared, and any study that is not part of a shared
+conversation, answers 404, so nothing else can be read through them.
 
 To turn them on, put a token in `Backend/.env` and restart:
 
     ATLAS_EVALUATION_EXPORT_TOKEN=<at least 32 characters, for example from openssl rand -hex 32>
 
-Without it both endpoints answer 404, and a shorter token stops the server at start. A missing or wrong token answers
+Without it the endpoints answer 404, and a shorter token stops the server at start. A missing or wrong token answers
 401 and logs `EVALUATION_EXPORT_DENIED`; every read logs
-`EVALUATION_EXPORT_LISTED` or `EVALUATION_EXPORT_SERVED`. The token is never logged.
+`EVALUATION_EXPORT_LISTED`, `EVALUATION_EXPORT_SERVED` or `EVALUATION_EXPORT_WORKSPACE`. The token is never logged.
 
 On the server itself, `node scripts/export-evaluation.js` writes the same shared
-conversations as JSON lines (or `--csv`, one message per row), with `--since` and
+conversations as JSON lines (or `--csv`, one message per row) on standard output, its
+own log lines on standard error, with `--since` and
 `--sample N --seed S`, which always keeps every conversation with an answer rated
 1 or 2 before a seeded random fill.
 

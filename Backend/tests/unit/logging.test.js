@@ -31,6 +31,26 @@ test('lines below the level are not written', () => {
   assert.equal(JSON.parse(lines[0].line).event, 'LOUD');
 });
 
+test('LOG_STREAM=stderr sends info lines to stderr, so a script\'s standard output stays data', () => {
+  const written = { stdout: [], stderr: [] };
+  const original = { stdout: process.stdout.write, stderr: process.stderr.write, stream: process.env.LOG_STREAM };
+  process.stdout.write = (line) => { written.stdout.push(String(line)); return true; };
+  process.stderr.write = (line) => { written.stderr.push(String(line)); return true; };
+  try {
+    const logger = createLogger({ level: 'info' });
+    logger.info('BEFORE', 'to stdout');
+    process.env.LOG_STREAM = 'stderr';
+    logger.info('AFTER', 'to stderr');
+  } finally {
+    process.stdout.write = original.stdout;
+    process.stderr.write = original.stderr;
+    if (original.stream === undefined) delete process.env.LOG_STREAM; else process.env.LOG_STREAM = original.stream;
+  }
+  assert.ok(written.stdout.some(line => line.includes('"BEFORE"')));
+  assert.ok(written.stderr.some(line => line.includes('"AFTER"')));
+  assert.ok(!written.stdout.some(line => line.includes('"AFTER"')));
+});
+
 test('credentials are redacted at any depth and long values are cut', () => {
   const clean = sanitize({
     password: 'x', apiKey: 'k', nested: { authorization: 'Bearer t', ok: 'yes', cookieHeader: 'c' },

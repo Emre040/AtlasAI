@@ -9,7 +9,8 @@
 //       "requestId":"...","status":500,"error":{"name":"TypeError","message":"...","stack":[...]}}
 //
 // Levels: debug < info < warn < error < fatal; LOG_LEVEL sets the lowest written (default info).
-// warn and above go to stderr, the rest to stdout.
+// warn and above go to stderr, the rest to stdout, unless LOG_STREAM=stderr sends every line to
+// stderr: a script whose standard output is its data (scripts/export-evaluation.js) sets it.
 //
 // Never log secrets or personal data: values under keys that name a credential are replaced by
 // "[redacted]", long strings are cut, and callers pass ids and sizes rather than question text.
@@ -101,7 +102,7 @@ function createLogger({
     }
     if (write) {
       write(levelName, line);
-    } else if (LEVELS[levelName] >= LEVELS.warn) {
+    } else if (LEVELS[levelName] >= LEVELS.warn || process.env.LOG_STREAM === 'stderr') {
       process.stderr.write(`${line}\n`);
     } else {
       process.stdout.write(`${line}\n`);

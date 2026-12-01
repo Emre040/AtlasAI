@@ -120,4 +120,4 @@ function createRouter({ workspaces }) {
   return router;
 }
 
-module.exports = { createRouter };
+module.exports = { createRouter, resolveWorkspaceDirectory };

@@ -134,7 +134,7 @@ async function bootstrap() {
   app.use('/deploy', createDeployRouter({ deploymentService }));
   // The research team's export carries its own bearer token, which visitor authentication would
   // refuse as a session token, so it is mounted before optionalAuthentication and /evaluation.
-  app.use('/evaluation/export', createEvaluationExportRouter({ evaluationFeedback, secret: runtime.evaluationExportToken }));
+  app.use('/evaluation/export', createEvaluationExportRouter({ evaluationFeedback, secret: runtime.evaluationExportToken, workspaceRoot: runtime.workspaceRoot }));
   app.use(optionalAuthentication);
 
   app.use('/auth', createAuthRouter({

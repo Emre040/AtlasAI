@@ -11,6 +11,8 @@
 // never sampled away.
 
 require('dotenv').config({ path: require('node:path').join(__dirname, '..', '.env'), quiet: true });
+// Standard output carries the export, so every log line goes to standard error.
+process.env.LOG_STREAM = 'stderr';
 const { createDatabaseClient } = require('../src/database/client');
 const { EvaluationFeedbackRepository } = require('../src/database/repositories/evaluationFeedback');
 

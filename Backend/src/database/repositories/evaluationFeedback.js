@@ -5,6 +5,7 @@ const {
   uuidBufferToString,
   uuidStringToBuffer
 } = require('../../shared/ids');
+const { RunRepository } = require('./runs');
 
 // A visitor's consent to share a conversation for evaluation, given under one of its answers, with
 // the visitor's own ratings of that answer (schema.sql `evaluation_feedback`). The conversation's
@@ -18,6 +19,58 @@ const CONVERSATIONS = '`atlasai`.`conversations`';
 const RUNS = '`atlasai`.`runs`';
 const INFERENCE_CALLS = '`atlasai`.`inference_calls`';
 const INFERENCE_MODELS = '`atlasai`.`inference_models`';
+const WORKSPACES = '`atlasai`.`aso_workspaces`';
+const ARTIFACTS = '`atlasai`.`aso_artifacts`';
+const ARTIFACT_LINKS = '`atlasai`.`aso_artifact_links`';
+
+function parseJson(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') {
+    try { return JSON.parse(value); } catch { return value; }
+  }
+  return value;
+}
+
+function count(value) {
+  return value === null || value === undefined ? null : Number(value);
+}
+
+function marks(list) {
+  return list.map(() => '?').join(', ');
+}
+
+// One model call as the export shows it: what it was for, the model, tokens, time, cost and errors.
+// AtlasAI stores no prompt or reply text for these calls, only these measurements.
+function toModelCall(row) {
+  return {
+    id: uuidBufferToString(row.public_id),
+    purpose: row.purpose,
+    agent: row.agent_key ?? null,
+    model: row.config_key,
+    status: row.status,
+    streamed: Number(row.streamed) === 1,
+    messages: count(row.message_count),
+    tools: count(row.tool_count),
+    toolCalls: count(row.tool_call_count),
+    finishReason: row.finish_reason ?? null,
+    tokens: {
+      input: count(row.input_tokens),
+      cachedInput: count(row.cached_input_tokens),
+      output: count(row.output_tokens),
+      reasoning: count(row.reasoning_tokens),
+      total: count(row.total_tokens)
+    },
+    firstTokenMs: count(row.first_token_latency_ms),
+    totalMs: count(row.total_latency_ms),
+    costMicroUsd: count(row.cost_microusd),
+    credentialSource: row.credential_source,
+    modelSelection: row.model_selection,
+    error: row.error_status === null && row.error_code === null && row.error_message === null ? null
+      : { status: count(row.error_status), code: row.error_code ?? null, message: row.error_message ?? null },
+    startedUnixMs: Number(row.started_unix_ms),
+    finishedUnixMs: count(row.finished_unix_ms)
+  };
+}
 
 const CONSENTS = new Set(['shared', 'declined', 'withdrawn']);
 const RATINGS = ['correctness', 'completeness', 'usefulness'];
@@ -199,10 +252,12 @@ class EvaluationFeedbackRepository {
     };
   }
 
-  // One shared conversation in full: every question and answer, each question with the tool runs it
-  // started (tool, status, model, rows found, error, duration), each answer with its model and the
-  // visitor's ratings. null when the conversation is not shared (no consent, or declined or
-  // withdrawn as its latest choice), so nothing else can be read through it.
+  // One shared conversation in full: every question and answer in order. Each question carries every
+  // model call made for it (purpose, model, tokens, time, cost) and every tool run it started: the
+  // arguments, the preamble, every step with its message and data, the full result document, the
+  // summary and, for a study, its workspace (request, plan, status and every artifact with what it was
+  // made from). Each answer carries its model and the visitor's ratings. null when the conversation is
+  // not shared (no consent, or declined or withdrawn as its latest choice).
   async getSharedConversation(conversationPublicId) {
     const [decision] = await this.sharedDecisions({ conversationPublicId });
     if (!decision) return null;
@@ -210,34 +265,136 @@ class EvaluationFeedbackRepository {
     const [messageRows] = await this.db.execute(
       `SELECT id, public_id, parent_message_id, inference_call_id, role, content_text, created_unix_ms
          FROM ${MESSAGES} WHERE conversation_id = ? ORDER BY id`, [id]);
-    const [runRows] = await this.db.execute(
-      `SELECT r.request_message_id, r.tool_key, r.status, r.rows_found, r.error_message,
-              r.started_unix_ms, r.completed_unix_ms, im.config_key
-         FROM ${RUNS} r JOIN ${INFERENCE_MODELS} im ON im.id = r.inference_model_id
-        WHERE r.conversation_id = ? ORDER BY r.id`, [id]);
-    const callIds = [...new Set(messageRows.filter(m => m.inference_call_id !== null).map(m => Number(m.inference_call_id)))];
-    const modelByCall = new Map();
-    if (callIds.length > 0) {
-      const [callRows] = await this.db.execute(
-        `SELECT ic.id, im.config_key FROM ${INFERENCE_CALLS} ic JOIN ${INFERENCE_MODELS} im ON im.id = ic.inference_model_id
-          WHERE ic.id IN (${callIds.map(() => '?').join(', ')})`, callIds);
-      for (const row of callRows) modelByCall.set(Number(row.id), row.config_key);
+    const runs = await new RunRepository(this.db).listForConversation(id);
+    const runIds = runs.map(r => Number(r.id));
+    const workspaceIds = [...new Set(runs.filter(r => r.workspaceId !== null).map(r => Number(r.workspaceId)))];
+
+    const callWhere = ['ic.conversation_id = ?'];
+    const callParams = [id];
+    if (runIds.length > 0) { callWhere.push(`ic.run_id IN (${marks(runIds)})`); callParams.push(...runIds); }
+    if (workspaceIds.length > 0) { callWhere.push(`ic.workspace_id IN (${marks(workspaceIds)})`); callParams.push(...workspaceIds); }
+    const [callRows] = await this.db.execute(
+      `SELECT ic.id, ic.public_id, ic.run_id, ic.request_event_id, ic.workspace_id, ic.purpose, ic.agent_key, ic.status,
+              ic.streamed, ic.message_count, ic.tool_count, ic.tool_call_count, ic.finish_reason, ic.input_tokens,
+              ic.cached_input_tokens, ic.output_tokens, ic.reasoning_tokens, ic.total_tokens, ic.first_token_latency_ms,
+              ic.total_latency_ms, ic.cost_microusd, ic.credential_source, ic.model_selection, ic.error_status,
+              ic.error_code, ic.error_message, ic.started_unix_ms, ic.finished_unix_ms, im.config_key
+         FROM ${INFERENCE_CALLS} ic JOIN ${INFERENCE_MODELS} im ON im.id = ic.inference_model_id
+        WHERE ${callWhere.join(' OR ')}
+        ORDER BY ic.id`, callParams);
+
+    // Which question each model call belongs to: through its run, its study workspace, the answer it
+    // wrote, or another call of the same request; anything left over is listed on the conversation.
+    const turnByRun = new Map(runs.map(r => [Number(r.id), Number(r.requestMessageId)]));
+    const turnByWorkspace = new Map(runs.filter(r => r.workspaceId !== null).map(r => [Number(r.workspaceId), Number(r.requestMessageId)]));
+    const turnByAnswerCall = new Map(messageRows
+      .filter(m => m.role === 'assistant' && m.inference_call_id !== null)
+      .map(m => [Number(m.inference_call_id), Number(m.parent_message_id)]));
+    const turnByCall = new Map();
+    const turnByRequest = new Map();
+    for (const call of callRows) {
+      let turn;
+      if (call.run_id !== null && turnByRun.has(Number(call.run_id))) turn = turnByRun.get(Number(call.run_id));
+      else if (turnByAnswerCall.has(Number(call.id))) turn = turnByAnswerCall.get(Number(call.id));
+      else if (call.workspace_id !== null && turnByWorkspace.has(Number(call.workspace_id))) turn = turnByWorkspace.get(Number(call.workspace_id));
+      if (turn === undefined) continue;
+      turnByCall.set(Number(call.id), turn);
+      if (call.request_event_id !== null) turnByRequest.set(Number(call.request_event_id), turn);
     }
+    for (const call of callRows) {
+      if (turnByCall.has(Number(call.id)) || call.request_event_id === null) continue;
+      const turn = turnByRequest.get(Number(call.request_event_id));
+      if (turn !== undefined) turnByCall.set(Number(call.id), turn);
+    }
+
+    const workspaceById = new Map();
+    if (workspaceIds.length > 0) {
+      const [workspaceRows] = await this.db.execute(
+        `SELECT id, public_id, workflow_key, status, request_text, plan_json, status_message, error_code, error_message,
+                artifact_count, created_unix_ms, started_unix_ms, finished_unix_ms
+           FROM ${WORKSPACES} WHERE id IN (${marks(workspaceIds)})`, workspaceIds);
+      const [artifactRows] = await this.db.execute(
+        `SELECT id, public_id, workspace_id, kind, type_key, format, name, producer_key, purpose, content_type,
+                size_bytes, sha256, created_unix_ms
+           FROM ${ARTIFACTS} WHERE workspace_id IN (${marks(workspaceIds)}) ORDER BY id`, workspaceIds);
+      const [linkRows] = await this.db.execute(
+        `SELECT artifact_id, related_artifact_id, relation, ordinal
+           FROM ${ARTIFACT_LINKS} WHERE workspace_id IN (${marks(workspaceIds)}) ORDER BY artifact_id, ordinal`, workspaceIds);
+      const artifactPublicId = new Map(artifactRows.map(a => [Number(a.id), uuidBufferToString(a.public_id)]));
+      for (const w of workspaceRows) {
+        workspaceById.set(Number(w.id), {
+          workspaceId: uuidBufferToString(w.public_id),
+          workflow: w.workflow_key,
+          status: w.status,
+          request: w.request_text,
+          plan: parseJson(w.plan_json),
+          statusMessage: w.status_message ?? null,
+          error: w.error_code === null && w.error_message === null ? null : { code: w.error_code ?? null, message: w.error_message ?? null },
+          artifactCount: count(w.artifact_count),
+          createdUnixMs: Number(w.created_unix_ms),
+          startedUnixMs: count(w.started_unix_ms),
+          finishedUnixMs: count(w.finished_unix_ms),
+          artifacts: artifactRows.filter(a => Number(a.workspace_id) === Number(w.id)).map(a => ({
+            artifactId: uuidBufferToString(a.public_id),
+            kind: a.kind,
+            type: a.type_key,
+            format: a.format,
+            name: a.name,
+            producer: a.producer_key,
+            purpose: a.purpose ?? null,
+            contentType: a.content_type ?? null,
+            sizeBytes: count(a.size_bytes),
+            sha256: a.sha256 ? Buffer.from(a.sha256).toString('hex') : null,
+            createdUnixMs: Number(a.created_unix_ms),
+            madeFrom: linkRows
+              .filter(l => Number(l.artifact_id) === Number(a.id))
+              .map(l => ({ artifactId: artifactPublicId.get(Number(l.related_artifact_id)) ?? null, relation: l.relation }))
+          }))
+        });
+      }
+    }
+
+    const toExportRun = r => ({
+      runId: r.publicId,
+      tool: r.toolKey,
+      toolCallId: r.toolCallId,
+      model: r.modelConfigKey,
+      arguments: r.arguments,
+      preamble: r.preambleText,
+      status: r.status,
+      stepCount: r.stepCount,
+      searchUrl: r.searchUrl,
+      rowsFound: r.rowsFound,
+      validationPassed: r.validationPassed,
+      attempts: r.attempts,
+      error: r.errorMessage,
+      startedUnixMs: r.startedUnixMs,
+      completedUnixMs: r.completedUnixMs,
+      durationMs: r.completedUnixMs === null ? null : r.completedUnixMs - r.startedUnixMs,
+      steps: r.events.map(e => ({
+        sequence: e.sequenceNo,
+        kind: e.eventKind,
+        stage: e.stage,
+        label: e.label,
+        message: e.message,
+        url: e.url,
+        visual: e.visual,
+        detail: e.detail,
+        atUnixMs: e.createdUnixMs
+      })),
+      result: r.result,
+      summary: r.summaryMd,
+      workspace: r.workspaceId === null ? null : workspaceById.get(Number(r.workspaceId)) ?? null
+    });
+
     const publicIdByMessage = new Map(messageRows.map(row => [Number(row.id), uuidBufferToString(row.public_id)]));
+    const modelByCall = new Map(callRows.map(c => [Number(c.id), c.config_key]));
     const feedbackByAnswer = new Map(decision.rows.map(row => [Number(row.assistant_message_id), row]));
     const messages = messageRows.map((m) => {
       const message = { id: publicIdByMessage.get(Number(m.id)), role: m.role, text: m.content_text, createdUnixMs: Number(m.created_unix_ms) };
       if (m.role === 'user') {
-        message.runs = runRows
-          .filter(r => Number(r.request_message_id) === Number(m.id))
-          .map(r => ({
-            tool: r.tool_key,
-            status: r.status,
-            model: r.config_key,
-            rowsFound: r.rows_found === null ? null : Number(r.rows_found),
-            error: r.error_message ?? null,
-            durationMs: r.completed_unix_ms === null ? null : Number(r.completed_unix_ms) - Number(r.started_unix_ms)
-          }));
+        message.modelCalls = callRows.filter(c => turnByCall.get(Number(c.id)) === Number(m.id)).map(toModelCall);
+        message.runs = runs.filter(r => Number(r.requestMessageId) === Number(m.id)).map(toExportRun);
       } else {
         const feedback = feedbackByAnswer.get(Number(m.id));
         message.inReplyTo = m.parent_message_id === null ? null : publicIdByMessage.get(Number(m.parent_message_id)) ?? null;
@@ -260,8 +417,23 @@ class EvaluationFeedbackRepository {
       startedUnixMs: decision.startedUnixMs,
       sharedUnixMs: decision.sharedUnixMs,
       consentTextVersion: decision.consentTextVersion,
-      messages
+      messages,
+      otherModelCalls: callRows.filter(c => !turnByCall.has(Number(c.id))).map(toModelCall)
     };
+  }
+
+  // The public id of a study workspace made by a run of a shared conversation, or null; the export
+  // serves a workspace's files only through this check.
+  async sharedWorkspace(conversationPublicId, workspacePublicId) {
+    const workspace = uuidStringToBuffer(workspacePublicId);
+    const [decision] = await this.sharedDecisions({ conversationPublicId });
+    if (!decision) return null;
+    const [rows] = await this.db.execute(
+      `SELECT w.public_id
+         FROM ${RUNS} r JOIN ${WORKSPACES} w ON w.id = r.workspace_id
+        WHERE r.conversation_id = ? AND w.public_id = ?
+        LIMIT 1`, [decision.conversationId, workspace]);
+    return rows[0] ? uuidBufferToString(rows[0].public_id) : null;
   }
 }
 

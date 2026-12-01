@@ -1,15 +1,23 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
 const express = require('express');
+const tarfs = require('tar-fs');
 const { log } = require('../../logging/logger');
+const { resolveWorkspaceRoot } = require('../../system/aso/workspaceStore');
+const { resolveWorkspaceDirectory } = require('./workspaces');
 
 // The research team's read of the conversations visitors shared for the AtlasAI evaluation:
 //
 //   GET /evaluation/export/conversations?since=2026-12-01&limit=500&cursor=<nextCursor>
 //       the ids of the shared conversations, oldest decision first
 //   GET /evaluation/export/conversations/<conversationId>
-//       one shared conversation in full
+//       one shared conversation in full, with every run, step and model call
+//   GET /evaluation/export/conversations/<conversationId>/workspaces/<workspaceId>/download
+//       the files of a study run in that conversation, as .tar.gz (scratch and links left out)
 //   Authorization: Bearer <ATLAS_EVALUATION_EXPORT_TOKEN from Backend/.env>
 //
 // A conversation is readable only while its latest evaluation choice is 'shared'; any other id
@@ -59,7 +67,7 @@ function parseLimit(value) {
   return Number.isInteger(limit) && limit >= 1 && limit <= MAX_LIMIT ? limit : null;
 }
 
-function createRouter({ evaluationFeedback, secret }) {
+function createRouter({ evaluationFeedback, secret, workspaceRoot = null }) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -109,6 +117,56 @@ function createRouter({ evaluationFeedback, secret }) {
       }
       return next(error);
     }
+  });
+
+  router.get('/conversations/:conversationId/workspaces/:workspaceId/download', async (req, res, next) => {
+    let uuid;
+    try {
+      uuid = await evaluationFeedback.sharedWorkspace(String(req.params.conversationId), String(req.params.workspaceId));
+    } catch (error) {
+      if (error instanceof TypeError && error.message === 'Invalid UUID.') return res.status(400).json({ error: 'invalid_id' });
+      return next(error);
+    }
+    if (!uuid) return res.status(404).json({ error: 'not_shared' });
+
+    let workspaceDir;
+    try {
+      workspaceDir = await resolveWorkspaceDirectory(workspaceRoot || resolveWorkspaceRoot(), uuid);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return res.status(404).json({ error: 'workspace_files_missing' });
+      return next(error);
+    }
+    const reqLog = req.log || log;
+    reqLog.info('EVALUATION_EXPORT_WORKSPACE', 'A shared study workspace was downloaded', {
+      conversationId: String(req.params.conversationId),
+      workspaceId: uuid
+    });
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader('Content-Disposition', `attachment; filename="workspace-${uuid}.tar.gz"`);
+    res.setHeader('Cache-Control', 'no-store');
+    const pack = tarfs.pack(workspaceDir, {
+      ignore: name => {
+        const relativePath = path.relative(workspaceDir, name);
+        if (relativePath === 'scratch' || relativePath.startsWith('scratch/')) return true;
+        try {
+          return fs.lstatSync(name).isSymbolicLink();
+        } catch {
+          return true;
+        }
+      }
+    });
+    const gzip = zlib.createGzip();
+    pack.pipe(gzip).pipe(res);
+    pack.on('error', err => {
+      reqLog.error('EVALUATION_EXPORT_WORKSPACE_FAILED', 'Workspace archive failed', { workspaceId: uuid, stage: 'pack', error: err });
+      if (!res.headersSent) res.status(500).json({ error: 'archive_failed' });
+      else res.destroy(err);
+    });
+    gzip.on('error', err => {
+      reqLog.error('EVALUATION_EXPORT_WORKSPACE_FAILED', 'Workspace archive failed', { workspaceId: uuid, stage: 'gzip', error: err });
+      if (!res.headersSent) res.status(500).json({ error: 'archive_failed' });
+      else res.destroy(err);
+    });
   });
 
   return router;

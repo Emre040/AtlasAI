@@ -9,10 +9,10 @@ const { requireBoolean } = require('../../config/runtime');
 const { buildModelHistory } = require('../timeline');
 
 const { platformConfig } = require('../../policy/config');
-const { log } = require('../../logging/logger');
+const { joinArgs, log } = require('../../logging/logger');
 const VERBOSE_DIAGNOSTICS = requireBoolean('ATLAS_VERBOSE_DIAGNOSTICS');
 const debugLog = (...args) => {
-  if (VERBOSE_DIAGNOSTICS) console.log(...args);
+  if (VERBOSE_DIAGNOSTICS) log.info('QUERY_DIAGNOSTIC', joinArgs(args));
 };
 
 function invalidUuid(error) {
@@ -99,7 +99,7 @@ async function streamChatCompletion(request = {}, { onToken } = {}) {
         fullText = keep;
         if (newText) onToken?.(newText);
         cutAtMarkup = true;
-        console.warn('[STREAM] Dropped tool-call markup emitted as text by', getActiveModel().configKey);
+        log.warn('STREAM_TOOL_MARKUP_DROPPED', 'Dropped tool-call markup the model wrote as text', { model: getActiveModel().configKey });
       }
     }
   }
@@ -124,7 +124,7 @@ function sse(res, obj) {
     if (SSE_DEBUG) debugLog('[SSE → client]', out.slice(0, 300));
     res.write(`data: ${out}\n\n`);
   } catch (e) {
-    console.error('[SSE error]', e?.message || e);
+    (res.req?.log || log).error('SSE_WRITE_FAILED', 'An event could not be sent to the browser', { error: e });
   }
 }
 function ssePing(res) {

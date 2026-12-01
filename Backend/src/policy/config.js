@@ -1,5 +1,7 @@
 'use strict';
 
+const { log } = require('../logging/logger');
+
 // The active platform_config row as a normalized, cached snapshot. Loaded once at startup,
 // refreshed in the background, and read synchronously everywhere else (routes, agents).
 
@@ -93,7 +95,7 @@ class PlatformConfig {
     if (this.timer) return;
     this.timer = setInterval(() => {
       this.reload().catch(error => {
-        console.error('[PLATFORM_CONFIG_REFRESH_FAILED]', error?.code || error?.message || String(error));
+        log.error('PLATFORM_CONFIG_REFRESH_FAILED', 'platform_config could not be reloaded', { error });
       });
     }, this.refreshMs);
     this.timer.unref();

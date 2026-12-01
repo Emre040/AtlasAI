@@ -7,6 +7,7 @@ const cheerio = require('cheerio');
 const { inference } = require('../../inference/gateway');
 const { requireBoolean } = require('../../config/runtime');
 const { readerAnswer } = require('./reader');
+const { joinArgs, log } = require('../../logging/logger');
 
 const VERBOSE_DIAGNOSTICS = requireBoolean('ATLAS_VERBOSE_DIAGNOSTICS');
 
@@ -17,7 +18,7 @@ function canonicalTokens(usage) {
   return tokens;
 }
 const debugLog = (...args) => {
-  if (VERBOSE_DIAGNOSTICS) console.log(...args);
+  if (VERBOSE_DIAGNOSTICS) log.info('DICTIONARY_DIAGNOSTIC', joinArgs(args));
 };
 
 
@@ -184,7 +185,7 @@ If truly no match exists, reply: []`
       if (DICTIONARY_CATEGORIES[name]) {
         results.push({ name, ...DICTIONARY_CATEGORIES[name] });
       } else {
-        console.warn(`[dictionaryExpert] LLM returned unknown category: "${name}"`);
+        log.warn('DICTIONARY_UNKNOWN_CATEGORY', 'The model named a dictionary category that does not exist', { category: name });
       }
     }
 
@@ -193,7 +194,7 @@ If truly no match exists, reply: []`
       return { results, tokenUsage };
     }
   } catch (e) {
-    console.error('[dictionaryExpert] Failed to parse model response:', e.message);
+    log.warn('DICTIONARY_PARSE_FAILED', 'The dictionary model answer could not be parsed', { error: e });
   }
 
   await onStep?.({ stage: 'reasoning_step', label: 'No Match', message: `No categories matched for: ${topic}`, tokenUsage });
@@ -1047,7 +1048,7 @@ async function scrapeDictionaryPage(url, onStep) {
         }
 
       } catch (clickErr) {
-        console.warn(`Failed to load histology image ${imgLabel}:`, clickErr.message);
+        log.warn('DICTIONARY_IMAGE_FAILED', 'A histology image could not be loaded', { image: imgLabel, error: clickErr });
         imgData.canRender = false;
       }
     }

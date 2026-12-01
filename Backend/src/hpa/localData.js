@@ -10,6 +10,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { HpaDatasetRepository } = require('../database/repositories/hpaDatasets');
 const { platformConfig } = require('../policy/config');
+const { log } = require('../logging/logger');
 
 const REGISTRY_REFRESH_MS = 60_000;
 const NEWLINE = 0x0a;
@@ -106,7 +107,7 @@ class LocalData {
         } catch {
           if (!this.unreachable.has(dataset.localPath)) {
             this.unreachable.add(dataset.localPath);
-            console.error('[HPA_LOCAL_DATA_UNREACHABLE]', this.filePath(dataset.localPath));
+            log.error('HPA_LOCAL_DATA_UNREACHABLE', 'A ready HPA dataset file cannot be read', { path: this.filePath(dataset.localPath) });
           }
         }
       }

@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { log } = require('../../logging/logger');
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
 const ACTIVE_STATES = new Set(['queued', 'running', 'succeeded']);
@@ -143,7 +144,7 @@ class DeploymentService {
       try {
         this.writeStatus(sha, 'failed');
       } catch (error) {
-        console.error('[DEPLOY_ERROR] Failed to persist spawn failure:', error.message);
+        log.error('DEPLOY_STATUS_WRITE_FAILED', 'A failed deploy could not be recorded', { sha, error });
       }
     });
     child.unref();

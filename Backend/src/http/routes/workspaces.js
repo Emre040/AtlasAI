@@ -4,6 +4,7 @@ const express = require('express');
 const fs = require('node:fs');
 const fsPromises = require('node:fs/promises');
 const path = require('node:path');
+const { log } = require('../../logging/logger');
 const tarfs = require('tar-fs');
 const zlib = require('zlib');
 const { resolveWorkspaceRoot } = require('../../system/aso/workspaceStore');
@@ -107,11 +108,11 @@ function createRouter({ workspaces }) {
     const gzip = zlib.createGzip();
     pack.pipe(gzip).pipe(res);
     pack.on('error', err => {
-      console.error(`[ERROR] Workspace download pack error for ${uuid}:`, err.message);
+      (req.log || log).error('WORKSPACE_DOWNLOAD_FAILED', 'Workspace archive failed', { workspace: uuid, stage: 'pack', error: err });
       if (!res.headersSent) res.status(500).json({ error: 'Archive failed' });
     });
     gzip.on('error', err => {
-      console.error(`[ERROR] Workspace download gzip error for ${uuid}:`, err.message);
+      (req.log || log).error('WORKSPACE_DOWNLOAD_FAILED', 'Workspace archive failed', { workspace: uuid, stage: 'gzip', error: err });
       if (!res.headersSent) res.status(500).json({ error: 'Compression failed' });
     });
   });

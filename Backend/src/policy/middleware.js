@@ -6,6 +6,7 @@
 // Only Auto may use platform credentials; public requests never switch to a budget fallback.
 
 const { PolicyRefusal } = require('./limits');
+const { log } = require('../logging/logger');
 
 const CONFIG_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -94,7 +95,7 @@ function createPolicyMiddleware({
         try {
           apiKey = gateway.platformCredential(model);
         } catch (error) {
-          console.error('[POLICY_CREDENTIAL_MISSING]', error.message);
+          (req.log || log).error('POLICY_CREDENTIAL_MISSING', 'No platform key is configured for the model', { provider: model.providerKey, model: model.configKey, error });
           return res.status(503).json({ error: 'provider_unavailable', provider: model.providerKey });
         }
       }

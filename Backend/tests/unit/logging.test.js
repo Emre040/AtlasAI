@@ -94,6 +94,30 @@ test('a server error answers a public code and the request id, never Node or MyS
   });
 });
 
+test('the server logs only through the logger: no plain console output is left in the backend source', () => {
+  // console.debug stays allowed: it is used only inside page.evaluate callbacks, which run in the
+  // headless Chrome of the dictionary agent, where the Node logger does not exist.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const root = path.join(__dirname, '..', '..');
+  const files = [path.join(root, 'server.js')];
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.js')) files.push(full);
+    }
+  };
+  walk(path.join(root, 'src'));
+  const found = [];
+  for (const file of files) {
+    fs.readFileSync(file, 'utf8').split('\n').forEach((line, index) => {
+      if (/\bconsole\.(log|info|warn|error)\(/.test(line)) found.push(`${path.relative(root, file)}:${index + 1}`);
+    });
+  }
+  assert.deepEqual(found, []);
+});
+
 // A pool and connection that record what the transaction does with them.
 function fakePool(script) {
   const events = [];

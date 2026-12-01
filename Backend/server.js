@@ -83,7 +83,7 @@ async function bootstrap() {
   localData.configure({ root: runtime.dataLocalRoot, db });
   // The release database beside the files: built or brought up to date before the server answers.
   const activeHpaVersion = platformConfig.current().activeHpaVersion;
-  await duckStore.ensure({ root: runtime.dataLocalRoot, version: activeHpaVersion, datasets: await localData.datasets.listReady(activeHpaVersion), log: message => console.log(`[HPA-DUCKDB] ${message}`) });
+  await duckStore.ensure({ root: runtime.dataLocalRoot, version: activeHpaVersion, datasets: await localData.datasets.listReady(activeHpaVersion), log: message => log.info('HPA_DUCKDB', message) });
 
   const batches = new BatchRepository(db);
   const conversations = new ConversationRepository(db);

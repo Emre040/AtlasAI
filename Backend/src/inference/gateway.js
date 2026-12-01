@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createInferenceAdapter, isSupportedAdapter, adapterNeedsPlatformCredential } = require('./adapters');
 const { InferenceCallRepository } = require('../database/repositories/inferenceCalls');
+const { log } = require('../logging/logger');
 
 const MODEL_SELECT = `
   SELECT
@@ -360,7 +361,7 @@ class InferenceGateway {
 
   async initialize() {
     const { model } = await this.resolveActiveModel();
-    console.log(`[Inference] Active model: ${model.configKey} (${model.providerKey}).`);
+    log.info('INFERENCE_MODEL_ACTIVE', 'Active inference model', { model: model.configKey, provider: model.providerKey });
     return model;
   }
 

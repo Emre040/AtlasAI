@@ -7,6 +7,7 @@ const orchestrator = require('../../system/orchestrator');
 const { reportFigureArtifacts } = require('../../system/aso/reportFigures');
 const { inference, getActiveModel } = require('../../inference/gateway');
 const { platformConfig } = require('../../policy/config');
+const { log } = require('../../logging/logger');
 
 /* ---- helpers ---- */
 
@@ -86,7 +87,7 @@ function getSynthesisPrompt(toolName, toolResult) {
 
 /* ---- run one query through the full pipeline ---- */
 
-async function runQuery(queryText, db, auth) {
+async function runQuery(queryText, db, auth, logger = log) {
   const systemContent = `You are AtlasAI, a helpful assistant for exploring The Human Protein Atlas.
 
 SCOPE: You only help with the Human Protein Atlas and the biology it covers: genes, proteins, tissues, cells, diseases, and the atlas's data and methods. Any other request (general knowledge, news or politics, recipes, coding, anything unrelated to the atlas) gets no tool and only this reply: "${orchestrator.OUT_OF_SCOPE_REPLY}"
@@ -116,7 +117,7 @@ CRITICAL RULES:
     let toolName = toolCall.function.name;
     let args = JSON.parse(toolCall.function.arguments || '{}');
 
-    console.log(`[BATCH] selected tool ${toolName}.`);
+    logger.info('BATCH_TOOL_SELECTED', 'Batch query chose a tool', { tool: toolName });
 
     // Collect tool steps
     const steps = [];
@@ -140,7 +141,7 @@ CRITICAL RULES:
     // As in the chat: a search that stopped on criteria the atlas search cannot express goes on as a study.
     const study = orchestrator.studyForUnexpressible(toolName, execRes?.result, { userText: queryText, searchGoal: args.goal });
     if (study) {
-      console.log('[BATCH] the search cannot express the request; running a study.');
+      logger.info('BATCH_STUDY_INSTEAD', 'The search cannot express the request; running a study', { tool: study.name });
       toolCall = { id: 'study-after-search', type: 'function', function: { name: study.name, arguments: JSON.stringify(study.args) } };
       toolName = study.name;
       args = study.args;
@@ -264,7 +265,8 @@ exports.createRouter = function({ db, batches, batchSecret }) {
       const model = getActiveModel();
       const job = await batches.create(req.auth.visitorId, model.id, normalizedQueries);
 
-      console.log(`[BATCH] created job ${job.publicId} with ${queries.length} queries`);
+      const jobLog = (req.log || log).child({ batchJobId: job.publicId });
+      jobLog.info('BATCH_JOB_CREATED', 'Batch job created', { queries: queries.length });
 
       // Fire off processing in background (don't await)
       processJob({
@@ -272,14 +274,15 @@ exports.createRouter = function({ db, batches, batchSecret }) {
         batches,
         job,
         queries: normalizedQueries,
-        auth: req.auth
+        auth: req.auth,
+        logger: jobLog
       }).catch(err => {
-        console.error(`[BATCH] job ${job.publicId} fatal error:`, err?.message || err);
+        jobLog.error('BATCH_JOB_FAILED', 'Batch job failed', { error: err });
       });
 
       return res.status(202).json({ job_id: job.publicId, total_queries: queries.length, status: 'running' });
     } catch (err) {
-      console.error('[BATCH] submit error:', err);
+      (req.log || log).error('BATCH_SUBMIT_FAILED', 'Batch submit failed', { error: err });
       return res.status(500).json({ error: 'Internal Server Error' });
     }
   });
@@ -323,7 +326,7 @@ exports.createRouter = function({ db, batches, batchSecret }) {
       if (err instanceof TypeError && err.message === 'Invalid UUID.') {
         return res.status(400).json({ error: 'invalid_job_id' });
       }
-      console.error('[BATCH] poll error:', err);
+      (req.log || log).error('BATCH_POLL_FAILED', 'Batch poll failed', { error: err });
       return res.status(500).json({ error: 'Internal Server Error' });
     }
   });
@@ -333,7 +336,7 @@ exports.createRouter = function({ db, batches, batchSecret }) {
 
 /* ---- background processing ---- */
 
-async function processJob({ db, batches, job, queries, auth }) {
+async function processJob({ db, batches, job, queries, auth, logger = log }) {
   // Process a few queries at a time so one job cannot flood the provider.
   const concurrency = platformConfig().batchConcurrency;
   for (let i = 0; i < queries.length; i += concurrency) {
@@ -344,29 +347,32 @@ async function processJob({ db, batches, job, queries, auth }) {
       job,
       index: i + offset,
       queryText: query,
-      auth
+      auth,
+      logger
     }));
     await Promise.all(promises);
   }
 
   await batches.finishJob(job.id);
-  console.log(`[BATCH] job ${job.publicId} finished.`);
+  logger.info('BATCH_JOB_FINISHED', 'Batch job finished', { queries: queries.length });
 }
 
-async function processOneQuery({ db, batches, job, index, queryText, auth }) {
-  console.log(`[BATCH] job ${job.publicId} query[${index}] starting.`);
+async function processOneQuery({ db, batches, job, index, queryText, auth, logger = log }) {
+  const queryLog = logger.child({ queryIndex: index });
+  const startedAt = Date.now();
+  queryLog.debug('BATCH_QUERY_STARTED', 'Batch query started');
   const started = await batches.startQuery(job.id, index);
 
   try {
     const { response, metadata } = await inference.withContext(
       { purpose: 'batch', batchQueryId: started.id },
-      () => runQuery(queryText, db, auth)
+      () => runQuery(queryText, db, auth, queryLog)
     );
     await batches.completeQuery(job.id, index, response, metadata);
 
-    console.log(`[BATCH] job ${job.publicId} query[${index}] completed.`);
+    queryLog.info('BATCH_QUERY_COMPLETED', 'Batch query completed', { durationMs: Date.now() - startedAt });
   } catch (err) {
-    console.error(`[BATCH] job ${job.publicId} query[${index}] failed:`, err.message);
+    queryLog.error('BATCH_QUERY_FAILED', 'Batch query failed', { durationMs: Date.now() - startedAt, error: err });
     await batches.failQuery(job.id, index, 'query_failed', String(err.message || err).slice(0, 65535));
   }
 }

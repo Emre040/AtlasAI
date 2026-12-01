@@ -121,6 +121,15 @@ function createLogger({
   return logger;
 }
 
+// Console-style arguments as one message, for the verbose diagnostics switches.
+function joinArgs(args) {
+  return args.map(arg => {
+    if (typeof arg === 'string') return arg;
+    if (arg instanceof Error) return arg.message;
+    try { return JSON.stringify(arg); } catch { return String(arg); }
+  }).join(' ');
+}
+
 const log = createLogger();
 
-module.exports = { LEVELS, createLogger, log, sanitize, serializeError };
+module.exports = { LEVELS, createLogger, joinArgs, log, sanitize, serializeError };

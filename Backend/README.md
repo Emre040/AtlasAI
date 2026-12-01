@@ -114,8 +114,10 @@ To change the schema: add `migrations/NNNN_what_it_does.sql` (the next number,
 The server writes one JSON object per line (`src/logging/logger.js`): `time`,
 `level`, `event` (such as `HTTP_ERROR`, `REQUEST_EVENT_WRITE_FAILED`,
 `HPA_QUERY_STREAM_ERROR`, `CONVERSATION_DELETED`), `msg` and fields. `LOG_LEVEL`
-sets the lowest level written (`debug`, `info` by default, `warn`, `error`);
-`LOG_FORMAT=text` writes readable lines instead. Warnings and errors go to stderr.
+sets the lowest level written (`debug`, `info` by default, `warn`, `error`).
+Warnings and errors go to stderr. Read them laid out and filtered with `jq`, for
+example `podman logs atlasai 2>&1 | jq 'select(.requestId == "<id>")'` for every
+line of one request, or `jq 'select(.level == "error")'` for the errors.
 
 - Every request has an id: the `public_id` of its `request_events` row, sent back
   as `X-Request-Id` and in every error answer (`requestId`), and carried by every

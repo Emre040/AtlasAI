@@ -23,14 +23,12 @@ test('a log line is one JSON object with time, level, event, message, bindings a
   assert.deepEqual(records(), [{ time: '2026-12-01T12:00:00.000Z', level: 'warn', event: 'SOMETHING', msg: 'It happened', requestId: 'r-1', count: 3 }]);
 });
 
-test('lines below the level are not written, and text format is one readable line', () => {
+test('lines below the level are not written', () => {
   const { logger, lines } = capture({ level: 'warn' });
   logger.info('QUIET', 'not written');
   logger.error('LOUD', 'written', { n: 1 });
   assert.equal(lines.length, 1);
-  const text = capture({ format: 'text' });
-  text.logger.info('EVENT', 'hello', { a: 'b' });
-  assert.equal(text.lines[0].line, '2026-12-01T12:00:00.000Z INFO EVENT hello a="b"');
+  assert.equal(JSON.parse(lines[0].line).event, 'LOUD');
 });
 
 test('credentials are redacted at any depth and long values are cut', () => {

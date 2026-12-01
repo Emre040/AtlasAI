@@ -1,14 +1,14 @@
 'use strict';
 
-// Structured logs: one JSON object per line, so an operator can grep, filter and count them
-// (podman logs, journald, PM2) and every line of one request carries the same requestId.
+// Structured logs: one JSON object per line, so an operator can filter and count them (podman
+// logs, journald, PM2) and every line of one request carries the same requestId. They are stored
+// as JSON and made readable when read, for example `podman logs atlasai | jq`.
 //
 //   log.error('HTTP_ERROR', 'Request failed', { requestId, status: 500, error });
 //   -> {"time":"2026-12-01T13:05:44.134Z","level":"error","event":"HTTP_ERROR","msg":"Request failed",
 //       "requestId":"...","status":500,"error":{"name":"TypeError","message":"...","stack":[...]}}
 //
 // Levels: debug < info < warn < error < fatal; LOG_LEVEL sets the lowest written (default info).
-// LOG_FORMAT=text writes the same fields as one readable line instead of JSON.
 // warn and above go to stderr, the rest to stdout.
 //
 // Never log secrets or personal data: values under keys that name a credential are replaced by
@@ -74,23 +74,13 @@ function sanitize(value, depth = 0, seen = new WeakSet()) {
   return out;
 }
 
-function textLine(record) {
-  const { time, level, event, msg, ...fields } = record;
-  const rest = Object.entries(fields)
-    .map(([key, value]) => `${key}=${typeof value === 'string' ? JSON.stringify(value) : JSON.stringify(value)}`)
-    .join(' ');
-  return `${time} ${level.toUpperCase()} ${event}${msg ? ` ${msg}` : ''}${rest ? ` ${rest}` : ''}`;
-}
-
 function createLogger({
   level = process.env.LOG_LEVEL,
-  format = process.env.LOG_FORMAT,
   bindings = {},
   write = null,
   now = () => new Date()
 } = {}) {
   const threshold = levelValue(level || 'info');
-  const asText = String(format || '').toLowerCase() === 'text';
 
   function emit(levelName, event, msg, fields) {
     if (LEVELS[levelName] < threshold) return;
@@ -105,7 +95,7 @@ function createLogger({
     if (record.msg === undefined) delete record.msg;
     let line;
     try {
-      line = asText ? textLine(record) : JSON.stringify(record);
+      line = JSON.stringify(record);
     } catch (error) {
       line = JSON.stringify({ time: record.time, level: levelName, event: record.event, msg: 'log line could not be serialized', reason: error.message });
     }
@@ -125,7 +115,7 @@ function createLogger({
     error: (event, msg, fields) => emit('error', event, msg, fields),
     fatal: (event, msg, fields) => emit('fatal', event, msg, fields),
     // A logger whose lines all carry these fields, such as { requestId }.
-    child: extra => createLogger({ level: level || 'info', format, bindings: { ...bindings, ...extra }, write, now }),
+    child: extra => createLogger({ level: level || 'info', bindings: { ...bindings, ...extra }, write, now }),
     enabled: levelName => LEVELS[levelName] >= threshold
   };
   return logger;

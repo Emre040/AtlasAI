@@ -230,13 +230,11 @@ or Unix milliseconds; `limit` 1 to 1000; follow `nextCursor` until it is null). 
 second returns one of them in full. Any conversation that is not shared answers
 404, so nothing else can be read through them.
 
-To turn them on, put a token in a private file and point
-`ATLAS_EVALUATION_EXPORT_SECRET_FILE` at it, then restart:
+To turn them on, put a token in `Backend/.env` and restart:
 
-    openssl rand -hex 32 > /etc/atlasai/evaluation-export.secret
-    chmod 600 /etc/atlasai/evaluation-export.secret
+    ATLAS_EVALUATION_EXPORT_TOKEN=<at least 32 characters, for example from openssl rand -hex 32>
 
-Without that setting both endpoints answer 404. A missing or wrong token answers
+Without it both endpoints answer 404, and a shorter token stops the server at start. A missing or wrong token answers
 401 and logs `EVALUATION_EXPORT_DENIED`; every read logs
 `EVALUATION_EXPORT_LISTED` or `EVALUATION_EXPORT_SERVED`. The token is never logged.
 

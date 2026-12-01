@@ -91,11 +91,14 @@ function requireSecretFile(name) {
   return match[1];
 }
 
-// A secret file that may be left unset: null switches its feature off.
-function optionalSecretFile(name) {
+// A secret that may be left empty: null switches its feature off. When set it must be at least
+// 32 characters without spaces, such as the output of `openssl rand -hex 32`.
+function optionalSecret(name) {
   const value = process.env[name];
   if (typeof value !== 'string' || value.trim() === '') return null;
-  return requireSecretFile(name);
+  const secret = value.trim();
+  if (!/^\S{32,}$/.test(secret)) throw new Error(`${name} must be at least 32 characters without spaces.`);
+  return secret;
 }
 
 function resolveBackendPath(name, backendRoot) {
@@ -150,8 +153,8 @@ function loadRuntimeConfig(backendRoot) {
       repositoryRoot: requireAbsolutePath('ATLAS_DEPLOY_REPOSITORY_ROOT')
     }),
     providerKeySecret: requireSecretFile('ATLAS_PROVIDER_KEY_SECRET_FILE'),
-    // The research team's token for GET /evaluation/export/conversations; unset leaves it off.
-    evaluationExportSecret: optionalSecretFile('ATLAS_EVALUATION_EXPORT_SECRET_FILE'),
+    // The research team's token for GET /evaluation/export/conversations; empty leaves it off.
+    evaluationExportToken: optionalSecret('ATLAS_EVALUATION_EXPORT_TOKEN'),
     cloudflare: Object.freeze({
       enrichedHeaders: cloudflareEnrichedHeaders,
       metadataSecret: cloudflareMetadataSecret

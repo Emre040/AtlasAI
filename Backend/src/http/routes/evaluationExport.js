@@ -10,11 +10,11 @@ const { log } = require('../../logging/logger');
 //       the ids of the shared conversations, oldest decision first
 //   GET /evaluation/export/conversations/<conversationId>
 //       one shared conversation in full
-//   Authorization: Bearer <the 64-character secret in ATLAS_EVALUATION_EXPORT_SECRET_FILE>
+//   Authorization: Bearer <ATLAS_EVALUATION_EXPORT_TOKEN from Backend/.env>
 //
 // A conversation is readable only while its latest evaluation choice is 'shared'; any other id
-// answers 404, so nothing else leaves through it. Without the secret file the endpoints do not exist
-// (404); a missing or wrong token gets 401 and is logged.
+// answers 404, so nothing else leaves through it. Without the token the endpoints do not exist (404);
+// a missing or wrong token gets 401 and is logged.
 
 const DEFAULT_LIMIT = 500;
 const MAX_LIMIT = 1000;

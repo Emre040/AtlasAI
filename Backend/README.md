@@ -201,18 +201,49 @@ and stay. The interface asks on the page before it deletes.
 
 ### Evaluation feedback
 
-Under an answer the interface offers, optionally, to share the question and the
-answer with the AtlasAI research team and to rate them 1 to 5 for correctness,
-completeness and usefulness, with a comment (Nature Methods revision, user
-evaluation). The thumbs open the same form. One `evaluation_feedback` row per
-answer records the visitor's choice (`shared`, `declined`, `withdrawn`) and which
-consent wording they saw (`consent_text_version`); ratings and comments exist only
-on a shared row, and a withdrawal clears them. `GET`/`PUT /evaluation/feedback`
-read and save the choice for an answer in the visitor's own conversation.
-`node scripts/export-evaluation.js` exports only shared pairs (JSON lines or
-`--csv`, `--since`, and `--sample N --seed S`, which always keeps every pair rated
-1 or 2 on any scale before a seeded random fill). Declined and withdrawn rows
-never leave the database.
+Under an answer the interface offers, optionally, to share the conversation (the
+visitor's questions and AtlasAI's answers) with the AtlasAI research team and to
+rate the answer 1 to 5 for correctness, completeness and usefulness, with a
+comment (Nature Methods revision, user evaluation). The thumbs open the same form.
+One `evaluation_feedback` row per answer records the visitor's choice (`shared`,
+`declined`, `withdrawn`) and which consent wording they saw
+(`consent_text_version`); ratings and comments exist only on a shared row, and a
+withdrawal clears them. A conversation counts as shared while its latest choice is
+`shared`; a later decline or withdrawal takes it out again. `GET`/`PUT
+/evaluation/feedback` read and save the choice for an answer in the visitor's own
+conversation.
+
+### Evaluation export (research team)
+
+Two read-only endpoints, authenticated by one bearer token and no visitor session:
+
+    GET /evaluation/export/conversations?since=2026-12-01&limit=500&cursor=<nextCursor>
+        -> { conversations: [{ conversationId, title, sharedUnixMs, consentTextVersion }], nextCursor }
+    GET /evaluation/export/conversations/<conversationId>
+        -> { conversation: { conversationId, title, startedUnixMs, sharedUnixMs, consentTextVersion,
+             messages: [ user: { id, text, createdUnixMs, runs: [{ tool, status, model, rowsFound, error, durationMs }] },
+                         assistant: { id, text, createdUnixMs, inReplyTo, model, feedback } ] } }
+    Authorization: Bearer <token>
+
+The first lists the shared conversations, oldest decision first (`since` is a date
+or Unix milliseconds; `limit` 1 to 1000; follow `nextCursor` until it is null). The
+second returns one of them in full. Any conversation that is not shared answers
+404, so nothing else can be read through them.
+
+To turn them on, put a token in a private file and point
+`ATLAS_EVALUATION_EXPORT_SECRET_FILE` at it, then restart:
+
+    openssl rand -hex 32 > /etc/atlasai/evaluation-export.secret
+    chmod 600 /etc/atlasai/evaluation-export.secret
+
+Without that setting both endpoints answer 404. A missing or wrong token answers
+401 and logs `EVALUATION_EXPORT_DENIED`; every read logs
+`EVALUATION_EXPORT_LISTED` or `EVALUATION_EXPORT_SERVED`. The token is never logged.
+
+On the server itself, `node scripts/export-evaluation.js` writes the same shared
+conversations as JSON lines (or `--csv`, one message per row), with `--since` and
+`--sample N --seed S`, which always keeps every conversation with an answer rated
+1 or 2 before a seeded random fill.
 
 ## Authentication and request controls
 

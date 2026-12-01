@@ -38,6 +38,7 @@ const { createRouter: createBatchRouter } = require('./src/http/routes/batch');
 const { createRouter: createConversationsRouter } = require('./src/http/routes/conversations');
 const { createRouter: createDeployRouter } = require('./src/http/routes/deploy');
 const { createRouter: createEvaluationRouter } = require('./src/http/routes/evaluation');
+const { createRouter: createEvaluationExportRouter } = require('./src/http/routes/evaluationExport');
 const { createRouter: createHpaProxyRouter } = require('./src/http/routes/hpaProxy');
 const { createRouter: createModelsRouter } = require('./src/http/routes/models');
 const { createRouter: createProviderKeysRouter } = require('./src/http/routes/providerKeys');
@@ -131,6 +132,9 @@ async function bootstrap() {
 
   app.use(express.json({ limit: runtime.jsonLimit, strict: true }));
   app.use('/deploy', createDeployRouter({ deploymentService }));
+  // The research team's export carries its own bearer token, which visitor authentication would
+  // refuse as a session token, so it is mounted before optionalAuthentication and /evaluation.
+  app.use('/evaluation/export', createEvaluationExportRouter({ evaluationFeedback, secret: runtime.evaluationExportSecret }));
   app.use(optionalAuthentication);
 
   app.use('/auth', createAuthRouter({

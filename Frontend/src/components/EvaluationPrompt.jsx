@@ -4,7 +4,8 @@ import { getApiEndpoint } from '../api/config';
 import './EvaluationPrompt.css';
 
 // The optional evaluation prompt under an answer (Nature Methods revision, 30 Nov 2026): a
-// visitor may share this question and AtlasAI's answer with the research team and rate the
+// visitor may share this conversation (their questions and AtlasAI's answers) with the research
+// team and rate the
 // answer's correctness, completeness and usefulness. Nothing is shared unless they choose to,
 // and a shared pair can be withdrawn. The backend keeps one choice per answer (/evaluation).
 
@@ -127,7 +128,7 @@ function EvaluationPrompt({ messageId, invite = false, openSignal = 0 }) {
     return (
       <div className="HPAG-eval HPAG-eval-invite">
         <span className="HPAG-eval-invite-text">
-          Help us evaluate AtlasAI: share this question and answer with the research team?
+          Help us evaluate AtlasAI: share this conversation with the research team?
         </span>
         <div className="HPAG-eval-invite-actions">
           <button type="button" className="HPAG-eval-btn HPAG-eval-btn-primary" onClick={() => setState('form')}>
@@ -163,9 +164,10 @@ function EvaluationPrompt({ messageId, invite = false, openSignal = 0 }) {
     <div className="HPAG-eval HPAG-eval-form">
       <div className="HPAG-eval-title">Help evaluate AtlasAI</div>
       <p className="HPAG-eval-consent">
-        Share this question and AtlasAI&apos;s answer with the AtlasAI research team, who review shared answers,
-        including the ones that went wrong, to measure how well AtlasAI answers real research questions. Nothing is
-        shared unless you choose to, and you can withdraw it here at any time. Ratings are optional.
+        Share this conversation, your questions and AtlasAI&apos;s answers, with the AtlasAI research team, who review
+        shared conversations, including the ones that went wrong, to measure how well AtlasAI answers real research
+        questions. Nothing is shared unless you choose to, and you can withdraw it here at any time. Ratings are
+        optional.
       </p>
       <div className="HPAG-eval-scales">
         {SCALES.map((scale) => (

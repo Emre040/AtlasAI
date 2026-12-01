@@ -91,6 +91,13 @@ function requireSecretFile(name) {
   return match[1];
 }
 
+// A secret file that may be left unset: null switches its feature off.
+function optionalSecretFile(name) {
+  const value = process.env[name];
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  return requireSecretFile(name);
+}
+
 function resolveBackendPath(name, backendRoot) {
   return path.resolve(backendRoot, requireString(name));
 }
@@ -143,6 +150,8 @@ function loadRuntimeConfig(backendRoot) {
       repositoryRoot: requireAbsolutePath('ATLAS_DEPLOY_REPOSITORY_ROOT')
     }),
     providerKeySecret: requireSecretFile('ATLAS_PROVIDER_KEY_SECRET_FILE'),
+    // The research team's token for GET /evaluation/export/conversations; unset leaves it off.
+    evaluationExportSecret: optionalSecretFile('ATLAS_EVALUATION_EXPORT_SECRET_FILE'),
     cloudflare: Object.freeze({
       enrichedHeaders: cloudflareEnrichedHeaders,
       metadataSecret: cloudflareMetadataSecret

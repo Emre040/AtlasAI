@@ -43,6 +43,7 @@ import {ToolRunView} from "./ToolRunView";
 import {ChatHistory} from "./ChatHistory";
 import {MobileHistoryDialog} from "./MobileHistoryDialog";
 import EvaluationPrompt from "./EvaluationPrompt";
+import {SEARCH_PREVIEW_ROWS, SearchPreviewError, moreGenes, previewError, searchPreviewUrl} from "./searchPreview";
 
 const debugLog = (...args) => {
   if (getRuntimeConfig().isLocal) console.log(...args);
@@ -184,10 +185,8 @@ function HPA() {
     }));
 
     try {
-      const response = await authenticatedFetch(
-        `${getApiEndpoint('hpaSearchResults')}?url=${encodeURIComponent(searchUrl)}`
-      );
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const response = await authenticatedFetch(searchPreviewUrl(getApiEndpoint('hpaSearchResults'), searchUrl));
+      if (!response.ok) throw await previewError(response);
       const data = await response.json();
 
       setSearchResults(prev => ({
@@ -198,7 +197,7 @@ function HPA() {
       console.error('[FE] Failed to fetch search results:', err);
       setSearchResults(prev => ({
         ...prev,
-        [searchUrl]: { loading: false, rows: null, error: err.message, thumbnails: {} }
+        [searchUrl]: { loading: false, rows: null, error: err.message, errorCode: err.code || null, thumbnails: {} }
       }));
     }
   };
@@ -273,7 +272,7 @@ function HPA() {
   // Render search results: the first rows with their thumbnails, and a link to the rest on HPA.
   const SearchResultsView = ({ searchUrl }) => {
     const data = searchResults[searchUrl];
-    const SHOWN_ROWS = 5;
+    const SHOWN_ROWS = SEARCH_PREVIEW_ROWS;
 
     // Trigger fetch on mount if not already loaded
     useEffect(() => {
@@ -314,7 +313,7 @@ function HPA() {
     }
 
     if (data.error) {
-      return <div className="HPAG-search-results-error">Failed to load results</div>;
+      return <SearchPreviewError code={data.errorCode} searchUrl={searchUrl} />;
     }
 
     if (!data.rows || data.rows.length === 0) {
@@ -322,7 +321,7 @@ function HPA() {
     }
 
     const visibleRows = data.rows.slice(0, SHOWN_ROWS);
-    const moreCount = data.rows.length - visibleRows.length;
+    const moreCount = moreGenes(data, visibleRows.length);
 
     return (
       <div className="HPAG-search-results">

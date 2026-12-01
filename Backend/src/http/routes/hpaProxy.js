@@ -10,6 +10,11 @@ const HPA_HOST = 'www.proteinatlas.org';
 const JSON_LIMIT_BYTES = 64 * 1024 * 1024;
 const HTML_LIMIT_BYTES = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 20000;
+// The columns a search preview shows, in the codes of HPA's search download API
+// (https://www.proteinatlas.org/about/help/dataaccess): Gene (g), Ensembl (eg), Gene description (gd).
+const SEARCH_COLUMNS = 'g,eg,gd';
+// The most rows one search-results request may ask for with limit; without limit, every row.
+const MAX_LIMIT_ROWS = 1000;
 
 function requireHpaUrl(value, { searchOnly = false } = {}) {
   let url;
@@ -104,10 +109,7 @@ function readResponse(url, { parseJson, maxBytes, redirects = 0 }) {
   });
 }
 
-/**
- * Fetch HPA search results as JSON
- * HPA supports ?format=json&download=yes on search URLs
- */
+// A JSON document from HPA, refused past JSON_LIMIT_BYTES.
 function httpGetJson(url) {
   return readResponse(url, { parseJson: true, maxBytes: JSON_LIMIT_BYTES });
 }
@@ -179,15 +181,39 @@ function parseGeneThumbnails(html, ensgId) {
   return thumbnails;
 }
 
-async function fetchHpaSearchResults(searchUrl) {
-  // HPA's ?format=json&download=yes returns ALL results at once (not paginated)
-  const url = requireHpaUrl(searchUrl, { searchOnly: true });
-  url.searchParams.set('format', 'json');
-  url.searchParams.set('download', 'yes');
+// Where to download the genes of an HPA search page (https://www.proteinatlas.org/search/<query>):
+// HPA's search download API, which returns every matching gene at once with only the columns
+// asked for. The search page's own download (?format=json&download=yes) has no column choice and
+// sends 136 columns per gene, so a broad search went past JSON_LIMIT_BYTES ("Detected in all",
+// 8,813 genes, refused at 64 MB); in three columns the same genes come to 881 KB, the same genes
+// in the same order (measured 2026-12-01). In a search page's path a '+' is a space, as AtlasAI
+// writes it (searchAdapter's encode), so the query is read that way and sent as a form value.
+function hpaSearchDownloadUrl(searchUrl) {
+  const page = requireHpaUrl(searchUrl, { searchOnly: true });
+  let query;
+  try {
+    query = decodeURIComponent(page.pathname.slice('/search/'.length).replace(/\+/g, ' '));
+  } catch {
+    throw new TypeError('Invalid HPA URL.');
+  }
+  if (!query.trim()) throw new TypeError('Invalid HPA URL.');
+  const url = new URL('/api/search_download.php', `https://${HPA_HOST}`);
+  url.search = new URLSearchParams({ search: query, format: 'json', columns: SEARCH_COLUMNS, compress: 'no' }).toString();
+  return url;
+}
 
-  const data = await httpGetJson(url);
-  const rows = Array.isArray(data) ? data : (data?.rows || []);
-  return rows;
+async function fetchHpaSearchResults(searchUrl) {
+  const data = await httpGetJson(hpaSearchDownloadUrl(searchUrl));
+  return Array.isArray(data) ? data : (data?.rows || []);
+}
+
+// The limit query value: null when it is absent, the number when it is a whole number from 1 to
+// MAX_LIMIT_ROWS, false for anything else.
+function rowLimit(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return false;
+  const rows = Number(value);
+  return rows >= 1 && rows <= MAX_LIMIT_ROWS ? rows : false;
 }
 
 // The HPA search expression of a search URL, for the log: it says which search failed (gene and
@@ -204,7 +230,7 @@ function hpaSearchPath(value) {
 /**
  * Create Express router for HPA proxy endpoints
  */
-function createRouter() {
+function createRouter({ fetchSearchResults = fetchHpaSearchResults } = {}) {
   const router = express.Router();
 
   router.get('/search-results', async (req, res) => {
@@ -215,11 +241,14 @@ function createRouter() {
         return res.status(400).json({ error: 'url parameter required' });
       }
 
-      // HPA JSON download returns complete result set in one request
-      const rows = await fetchHpaSearchResults(url);
+      // limit: how many rows the page shows (a preview asks for its first few); without it every
+      // row comes back. totalCount is always the whole search.
+      const limit = rowLimit(req.query.limit);
+      if (limit === false) return res.status(400).json({ error: 'invalid_limit' });
 
+      const rows = await fetchSearchResults(url);
       res.json({
-        rows,
+        rows: limit ? rows.slice(0, limit) : rows,
         totalCount: rows.length
       });
     } catch (err) {
@@ -228,6 +257,7 @@ function createRouter() {
         search: hpaSearchPath(req.query?.url),
         error: err
       });
+      if (err?.code === 'HPA_RESPONSE_TOO_LARGE') return res.status(502).json({ error: 'hpa_search_too_large' });
       return res.status(502).json({ error: 'hpa_upstream_failed' });
     }
   });
@@ -288,4 +318,4 @@ function createRouter() {
   return router;
 }
 
-module.exports = { createRouter, fetchHpaSearchResults };
+module.exports = { createRouter, fetchHpaSearchResults, hpaSearchDownloadUrl };

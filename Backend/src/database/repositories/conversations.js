@@ -11,6 +11,9 @@ const { sqlLimit } = require('../sql');
 const CONVERSATIONS = '`atlasai`.`conversations`';
 const MESSAGES = '`atlasai`.`messages`';
 const CALLS = '`atlasai`.`inference_calls`';
+const RUNS = '`atlasai`.`runs`';
+const RUN_EVENTS = '`atlasai`.`run_events`';
+const FEEDBACK = '`atlasai`.`evaluation_feedback`';
 const MODELS = '`atlasai`.`inference_models`';
 
 const ROLES = new Set(['user', 'assistant']);
@@ -84,6 +87,44 @@ class ConversationRepository {
       createdUnixMs: asUnixMs(rows[0].created_unix_ms),
       updatedUnixMs: asUnixMs(rows[0].updated_unix_ms)
     };
+  }
+
+  // Deletes one of the visitor's conversations with everything that holds its text: the
+  // messages, the runs and their events, the inference calls made for it, and any evaluation
+  // feedback on its answers (GDPR erasure, asked by HPA). Everything goes in one transaction or
+  // nothing does. Every foreign key is RESTRICT, so the rows go in dependency order:
+  //   feedback -> message links to calls -> calls -> run events -> runs -> answers -> questions
+  //   -> the conversation.
+  // Study workspaces (aso_workspaces) belong to the visitor, not to one conversation, and stay.
+  // Answers null when the conversation is not the visitor's (or no longer exists), else how many
+  // rows of each kind went, which the route logs (counts only, never content).
+  async deleteOwned(publicId, visitorId) {
+    const publicIdBytes = uuidStringToBuffer(publicId);
+    return this.db.transaction(async tx => {
+      const [found] = await tx.execute(
+        `SELECT id FROM ${CONVERSATIONS} WHERE public_id = ? AND visitor_id = ? LIMIT 1 FOR UPDATE`,
+        [publicIdBytes, visitorId]
+      );
+      if (!found[0]) return null;
+      const conversationId = found[0].id;
+      const removed = {};
+      const run = async (label, sql, params = [conversationId]) => {
+        const [result] = await tx.execute(sql, params);
+        if (label) removed[label] = Number(result.affectedRows || 0);
+      };
+
+      await run('evaluationFeedback', `DELETE FROM ${FEEDBACK} WHERE conversation_id = ?`);
+      await run(null, `UPDATE ${MESSAGES} SET inference_call_id = NULL WHERE conversation_id = ? AND inference_call_id IS NOT NULL`);
+      await run('inferenceCalls', `DELETE c FROM ${CALLS} c
+          LEFT JOIN ${RUNS} r ON r.id = c.run_id
+         WHERE c.conversation_id = ? OR r.conversation_id = ?`, [conversationId, conversationId]);
+      await run('runEvents', `DELETE e FROM ${RUN_EVENTS} e JOIN ${RUNS} r ON r.id = e.run_id WHERE r.conversation_id = ?`);
+      await run('runs', `DELETE FROM ${RUNS} WHERE conversation_id = ?`);
+      await run('answers', `DELETE FROM ${MESSAGES} WHERE conversation_id = ? AND role = 'assistant'`);
+      await run('questions', `DELETE FROM ${MESSAGES} WHERE conversation_id = ?`);
+      await run('conversations', `DELETE FROM ${CONVERSATIONS} WHERE id = ?`);
+      return removed;
+    });
   }
 
   async list(visitorId, limit = 200) {

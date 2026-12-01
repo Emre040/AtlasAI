@@ -1,6 +1,9 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { createUuidV7 } = require('../../shared/ids');
+const { checkRow, parseTableColumns } = require('../columnRules');
 
 const REQUEST_EVENTS = '`atlasai`.`request_events`';
 const BOT_DETECTIONS = '`atlasai`.`request_event_bot_detections`';
@@ -14,6 +17,22 @@ const IP_COLUMNS = new Set([
 ]);
 // Known only once the response has been sent; NULL while the request is in flight.
 const RESPONSE_COLUMNS = ['response_status', 'response_body_bytes', 'response_content_type', 'duration_us'];
+// What each request_events column accepts, from the schema itself, so a header value the column
+// cannot hold (a long or non-ASCII header, an unknown method) is fixed or left out and named in
+// the log, rather than the whole row failing with WARN_DATA_TRUNCATED.
+const COLUMN_RULES = parseTableColumns(
+  fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'),
+  'request_events'
+);
+
+// The request row cannot be written because a column that must have a value got none it can hold.
+class RequestEventSkipped extends Error {
+  constructor(blocked) {
+    super(`Request event not written: ${blocked.map(item => `${item.column} (${item.reason})`).join(', ')}`);
+    this.code = 'REQUEST_EVENT_SKIPPED';
+    this.blocked = blocked;
+  }
+}
 
 class RequestEventRepository {
   constructor(db) {
@@ -22,13 +41,18 @@ class RequestEventRepository {
 
   // Inserts the request as soon as it arrives so runs and inference calls made while serving it
   // can reference the row. `finish` fills in the response columns and the visitor later.
-  async begin(context, receivedUnixMs) {
-    const publicId = createUuidV7();
+  //
+  // `publicId` ({ bytes, text } from createUuidV7) is the request's id: the middleware makes it
+  // first so the same id is in the response header and every log line of the request. The
+  // answer lists any column whose value had to be fixed (`adjustments`, column and reason only).
+  async begin(context, receivedUnixMs, publicId = createUuidV7()) {
+    const checked = checkRow(COLUMN_RULES, { ...context.values, received_unix_ms: receivedUnixMs });
+    if (checked.blocked.length) throw new RequestEventSkipped(checked.blocked);
     const fields = {
       public_id: publicId.bytes,
       visitor_id: null,
       auth_session_id: null,
-      ...context.values,
+      ...checked.values,
       received_unix_ms: receivedUnixMs
     };
     for (const name of RESPONSE_COLUMNS) fields[name] = null;
@@ -50,7 +74,7 @@ class RequestEventRepository {
           [result.insertId, detectionId]
         );
       }
-      return { id: result.insertId, publicId: publicId.text };
+      return { id: result.insertId, publicId: publicId.text, adjustments: checked.adjustments };
     });
   }
 
@@ -64,8 +88,15 @@ class RequestEventRepository {
   }
 
   async finish(requestEventId, context, auth = null) {
-    const values = context.values;
-    return this.db.transaction(async tx => {
+    const checked = checkRow(COLUMN_RULES, {
+      response_status: context.values.response_status ?? null,
+      response_body_bytes: context.values.response_body_bytes ?? null,
+      response_content_type: context.values.response_content_type ?? null,
+      duration_us: context.values.duration_us ?? null,
+      route_key: context.values.route_key ?? null
+    });
+    const values = { ...context.values, ...checked.values };
+    await this.db.transaction(async tx => {
       // route_key is only known once Express has matched the route, so it is filled here.
       await tx.execute(
         `UPDATE ${REQUEST_EVENTS}
@@ -94,7 +125,8 @@ class RequestEventRepository {
         );
       }
     });
+    return { adjustments: checked.adjustments };
   }
 }
 
-module.exports = { RequestEventRepository };
+module.exports = { RequestEventRepository, RequestEventSkipped, COLUMN_RULES };

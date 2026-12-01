@@ -4,6 +4,7 @@
 
 const express = require('express');
 const https = require('https');
+const { log } = require('../../logging/logger');
 
 const HPA_HOST = 'www.proteinatlas.org';
 const JSON_LIMIT_BYTES = 64 * 1024 * 1024;
@@ -30,8 +31,18 @@ function requireHpaUrl(value, { searchOnly = false } = {}) {
   return url;
 }
 
+// An HPA request failure with what the log needs to explain it: which check stopped it (code),
+// how much had arrived against the limit, HPA's HTTP status and how long it took.
+function hpaError(message, code, details) {
+  const error = new Error(message);
+  error.code = code;
+  Object.assign(error, details);
+  return error;
+}
+
 function readResponse(url, { parseJson, maxBytes, redirects = 0 }) {
   const safeUrl = requireHpaUrl(url);
+  const startedMs = Date.now();
   return new Promise((resolve, reject) => {
     const request = https.get(safeUrl, response => {
       if (
@@ -54,7 +65,10 @@ function readResponse(url, { parseJson, maxBytes, redirects = 0 }) {
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         response.resume();
-        reject(new Error(`HPA returned HTTP ${response.statusCode}.`));
+        reject(hpaError(`HPA returned HTTP ${response.statusCode}.`, 'HPA_HTTP_STATUS', {
+          upstreamStatus: response.statusCode,
+          durationMs: Date.now() - startedMs
+        }));
         return;
       }
 
@@ -63,7 +77,12 @@ function readResponse(url, { parseJson, maxBytes, redirects = 0 }) {
       response.on('data', chunk => {
         bytes += chunk.length;
         if (bytes > maxBytes) {
-          request.destroy(new Error('HPA response exceeded the configured size limit.'));
+          request.destroy(hpaError('HPA response exceeded the configured size limit.', 'HPA_RESPONSE_TOO_LARGE', {
+            bytesRead: bytes,
+            limitBytes: maxBytes,
+            upstreamStatus: response.statusCode,
+            durationMs: Date.now() - startedMs
+          }));
           return;
         }
         chunks.push(chunk);
@@ -77,7 +96,10 @@ function readResponse(url, { parseJson, maxBytes, redirects = 0 }) {
         }
       });
     });
-    request.setTimeout(REQUEST_TIMEOUT_MS, () => request.destroy(new Error('HPA request timed out.')));
+    request.setTimeout(REQUEST_TIMEOUT_MS, () => request.destroy(hpaError('HPA request timed out.', 'HPA_TIMEOUT', {
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      durationMs: Date.now() - startedMs
+    })));
     request.on('error', reject);
   });
 }
@@ -168,6 +190,17 @@ async function fetchHpaSearchResults(searchUrl) {
   return rows;
 }
 
+// The HPA search expression of a search URL, for the log: it says which search failed (gene and
+// tissue terms, never personal data), cut to a readable length.
+function hpaSearchPath(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return decodeURIComponent(url.pathname).slice(0, 300);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Create Express router for HPA proxy endpoints
  */
@@ -191,7 +224,10 @@ function createRouter() {
       });
     } catch (err) {
       if (err instanceof TypeError) return res.status(400).json({ error: 'invalid_hpa_url' });
-      console.error('[HPA_PROXY] Search request failed:', err?.message || err);
+      (req.log || log).error('HPA_PROXY_SEARCH_FAILED', err?.message || 'HPA search request failed', {
+        search: hpaSearchPath(req.query?.url),
+        error: err
+      });
       return res.status(502).json({ error: 'hpa_upstream_failed' });
     }
   });
@@ -212,7 +248,7 @@ function createRouter() {
 
       res.json({ ensg: normalizedEnsg, thumbnails });
     } catch (err) {
-      console.error('[HPA_PROXY] Gene thumbnails request failed:', err?.message || err);
+      (req.log || log).error('HPA_PROXY_THUMBNAILS_FAILED', err?.message || 'HPA gene thumbnails request failed', { error: err });
       res.status(502).json({ error: 'hpa_upstream_failed' });
     }
   });
@@ -237,14 +273,14 @@ function createRouter() {
           const html = await httpGetHtml(url);
           results[ensg] = parseGeneThumbnails(html, ensg);
         } catch (err) {
-          console.error(`[HPA_PROXY] Failed to fetch ${ensg}:`, err.message);
+          (req.log || log).warn('HPA_PROXY_GENE_PAGE_FAILED', err?.message || 'HPA gene page request failed', { ensg, error: err });
           results[ensg] = null;
         }
       }));
 
       res.json(results);
     } catch (err) {
-      console.error('[HPA_PROXY] Batch thumbnails request failed:', err?.message || err);
+      (req.log || log).error('HPA_PROXY_BATCH_THUMBNAILS_FAILED', err?.message || 'HPA batch thumbnails request failed', { error: err });
       res.status(502).json({ error: 'hpa_upstream_failed' });
     }
   });

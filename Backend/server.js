@@ -8,9 +8,12 @@ const cors = require('cors');
 const helmet = require('helmet');
 
 const { loadRuntimeConfig } = require('./src/config/runtime');
+const { log } = require('./src/logging/logger');
+const { migrationStatus } = require('./src/database/migrations');
 const { createDatabaseClient } = require('./src/database/client');
 const { BatchRepository } = require('./src/database/repositories/batches');
 const { ConversationRepository } = require('./src/database/repositories/conversations');
+const { EvaluationFeedbackRepository } = require('./src/database/repositories/evaluationFeedback');
 const { RequestEventRepository } = require('./src/database/repositories/requestEvents');
 const { RunRepository } = require('./src/database/repositories/runs');
 const { WorkspaceRepository } = require('./src/database/repositories/workspaces');
@@ -34,16 +37,46 @@ const { createRouter: createAuthRouter } = require('./src/http/routes/auth');
 const { createRouter: createBatchRouter } = require('./src/http/routes/batch');
 const { createRouter: createConversationsRouter } = require('./src/http/routes/conversations');
 const { createRouter: createDeployRouter } = require('./src/http/routes/deploy');
+const { createRouter: createEvaluationRouter } = require('./src/http/routes/evaluation');
 const { createRouter: createHpaProxyRouter } = require('./src/http/routes/hpaProxy');
 const { createRouter: createModelsRouter } = require('./src/http/routes/models');
 const { createRouter: createProviderKeysRouter } = require('./src/http/routes/providerKeys');
 const { createRouter: createQueryRouter } = require('./src/http/routes/query');
 const { createRouter: createWorkspaceRouter } = require('./src/http/routes/workspaces');
 
+// Whether the database has every migration this code expects (read only). The server still
+// starts when one is missing, so a forgotten `npm run migrate` does not take the service down,
+// but it says so loudly at start and in /healthz; the features of the missing migration fail
+// until it is applied.
+async function checkSchema(db) {
+  const connection = await db.pool.getConnection();
+  try {
+    const { plan } = await migrationStatus(connection);
+    const pending = plan.steps
+      .filter(step => step.migration)
+      .map(step => step.migration.file);
+    const result = { upToDate: !pending.length && !plan.problems.length, pending, problems: plan.problems };
+    if (plan.problems.length) {
+      log.error('SCHEMA_MIGRATIONS_PROBLEM', 'The database schema does not match the migrations; run `node scripts/migrate.js status`', result);
+    } else if (pending.length) {
+      log.warn('SCHEMA_MIGRATIONS_PENDING', 'Migrations are pending; run `npm run migrate` (`npm run migrate:status` to see them first)', result);
+    } else {
+      log.info('SCHEMA_UP_TO_DATE', 'The database has every migration');
+    }
+    return result;
+  } catch (error) {
+    log.error('SCHEMA_CHECK_FAILED', 'Could not read the migration state', { error });
+    return { upToDate: false, pending: [], problems: [`schema check failed: ${error.message}`] };
+  } finally {
+    connection.release();
+  }
+}
+
 async function bootstrap() {
   const runtime = loadRuntimeConfig(__dirname);
   const sessionConfig = loadSessionConfig();
   const db = await createDatabaseClient();
+  const schemaState = await checkSchema(db);
   const gateway = await initializeInferenceGateway(db);
   const platformConfig = await initializePlatformConfig(db);
   configureWorkspaceRoot(runtime.workspaceRoot);
@@ -54,6 +87,7 @@ async function bootstrap() {
 
   const batches = new BatchRepository(db);
   const conversations = new ConversationRepository(db);
+  const evaluationFeedback = new EvaluationFeedbackRepository(db);
   const requestEvents = new RequestEventRepository(db);
   const runs = new RunRepository(db);
   const workspaces = new WorkspaceRepository(db);
@@ -86,7 +120,9 @@ async function bootstrap() {
         app: runtime.appName,
         database: db.mode,
         inferenceModel: model.configKey,
-        inferenceProvider: model.providerKey
+        inferenceProvider: model.providerKey,
+        schemaUpToDate: schemaState.upToDate,
+        pendingMigrations: schemaState.pending
       });
     } catch (error) {
       next(error);
@@ -116,6 +152,7 @@ async function bootstrap() {
     batchQueryCount: req => (Array.isArray(req.body?.queries) ? req.body.queries.length : 0)
   });
   app.use('/conversations', requireAuthentication, requireCsrf, createConversationsRouter({ conversations, runs }));
+  app.use('/evaluation', requireAuthentication, requireCsrf, createEvaluationRouter({ evaluationFeedback }));
   app.use('/models', requireAuthentication, requireCsrf, createModelsRouter({ gateway, platformConfig, providerKeys }));
   app.use('/keys', requireAuthentication, requireCsrf, createProviderKeysRouter({ providerKeys, platformConfig }));
   app.use('/query', requireAuthentication, requireCsrf, admitQuery, createQueryRouter({ db, conversations, runs }));
@@ -135,14 +172,14 @@ async function bootstrap() {
   app.use(errorHandler);
 
   const server = app.listen(runtime.port, runtime.host, () => {
-    console.log(`[SERVER] ${runtime.appName} listening on ${runtime.host}:${runtime.port}.`);
+    log.info('SERVER_LISTENING', `${runtime.appName} listening`, { host: runtime.host, port: runtime.port });
   });
 
   let shuttingDown = false;
   async function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`[SERVER] ${signal} received; shutting down.`);
+    log.info('SERVER_SHUTDOWN', 'Shutting down', { signal });
     platformConfig.stopRefreshing();
     server.close(async error => {
       try {
@@ -158,11 +195,25 @@ async function bootstrap() {
   return { app, server, db };
 }
 
-if (require.main === module) {
-  bootstrap().catch(error => {
-    console.error('[FATAL] AtlasAI failed to start:', error?.message || error);
+// A promise nobody handled is logged with its stack and the server keeps serving; an exception
+// nothing caught leaves the process in an unknown state, so it is logged and the process exits
+// (PM2 or podman starts it again).
+function installProcessHandlers() {
+  process.on('unhandledRejection', reason => {
+    log.error('UNHANDLED_REJECTION', 'A promise failed and nothing handled it', { error: reason });
+  });
+  process.on('uncaughtException', error => {
+    log.fatal('UNCAUGHT_EXCEPTION', 'An exception reached the top; the process exits', { error });
     process.exit(1);
   });
 }
 
-module.exports = { bootstrap };
+if (require.main === module) {
+  installProcessHandlers();
+  bootstrap().catch(error => {
+    log.fatal('STARTUP_FAILED', 'AtlasAI failed to start', { error });
+    process.exit(1);
+  });
+}
+
+module.exports = { bootstrap, checkSchema };

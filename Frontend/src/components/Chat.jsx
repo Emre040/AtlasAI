@@ -42,6 +42,7 @@ import {ReplyBar} from "./ReplyBar";
 import {ToolRunView} from "./ToolRunView";
 import {ChatHistory} from "./ChatHistory";
 import {MobileHistoryDialog} from "./MobileHistoryDialog";
+import EvaluationPrompt from "./EvaluationPrompt";
 
 const debugLog = (...args) => {
   if (getRuntimeConfig().isLocal) console.log(...args);
@@ -53,6 +54,19 @@ function HPA() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  // The optional evaluation prompt under an answer (EvaluationPrompt.js): how often each
+  // answer's thumbs were pressed, which opens its form.
+  const [evaluationOpen, setEvaluationOpen] = useState({});
+  // An answer's id on the server: a loaded answer's own id, a streamed one's from the stream's end.
+  const evaluationIdOf = message => {
+    if (message.type !== 'ai') return null;
+    if (message.serverId) return message.serverId;
+    return typeof message.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(message.id) ? message.id : null;
+  };
+  const openEvaluation = message => {
+    const id = evaluationIdOf(message);
+    if (id) setEvaluationOpen(current => ({ ...current, [id]: (current[id] || 0) + 1 }));
+  };
   const [showAccountModal, setShowAccountModal] = useState(false);
   // 'auto' follows the platform's active model; anything else is an inference_models config_key.
   const [selectedModel, setSelectedModel] = useState(loadSelectedModel);
@@ -759,6 +773,14 @@ function HPA() {
 
           if (payload.done) {
             isStreamFinished = true;
+            // The answer's own id, for the optional evaluation prompt under it.
+            if (payload.message_id) {
+              const answeredAiId = currentAiMessageId; const serverId = payload.message_id;
+              setConversations(convs => convs.map(conv => {
+                if (conv.id !== conversationId) return conv;
+                return { ...conv, messages: conv.messages.map(m => m.id === answeredAiId ? { ...m, serverId } : m) };
+              }));
+            }
             if (pendingQuestionnaire) {   // no answer text came; show the cards under the last bubble
               const targetAiMessageId = currentAiMessageId; const questionnaire = pendingQuestionnaire; pendingQuestionnaire = null;
               setConversations(convs => convs.map(conv => {
@@ -789,6 +811,20 @@ function HPA() {
 
   const onSelectConversation = id => { setSelectedConversation(id); setHistoryOpen(false); };
   const onNewChat = () => { setHistoryOpen(false); handleNewChat(); };
+  // Deletes one of the visitor's conversations on the server (GDPR erasure) and takes it off the
+  // list; if it was the open one, a new chat takes its place. A conversation that never reached
+  // the server only leaves the list.
+  const onDeleteConversation = async id => {
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id))) {
+      const response = await authenticatedFetch(
+        `${getApiEndpoint('deleteConversation')}?conversationId=${encodeURIComponent(id)}`,
+        { method: 'DELETE' }
+      );
+      if (!response.ok && response.status !== 404) throw new Error(`Delete failed (${response.status}).`);
+    }
+    setConversations(convs => convs.filter(conv => conv.id !== id));
+    if (selectedConversation === id) handleNewChat();
+  };
 
   return (
     <div className="HPAG-container">
@@ -798,6 +834,7 @@ function HPA() {
           selectedConversation={selectedConversation}
           onNewChat={onNewChat}
           onSelectConversation={onSelectConversation}
+          onDeleteConversation={onDeleteConversation}
         />
       </div>
       <MobileHistoryDialog
@@ -807,6 +844,7 @@ function HPA() {
         selectedConversation={selectedConversation}
         onNewChat={onNewChat}
         onSelectConversation={onSelectConversation}
+        onDeleteConversation={onDeleteConversation}
       />
       <div className="HPAG-chat-area">
         <div className="HPAG-chat-header">
@@ -985,16 +1023,23 @@ function HPA() {
                                 <button className="HPAG-action-btn" onClick={() => navigator.clipboard.writeText(message.text)} title="Copy">
                                   <FontAwesomeIcon icon={faCopy} />
                                 </button>
-                                <button className="HPAG-action-btn" title="Good response">
+                                <button className="HPAG-action-btn" title="Good response: rate it for the evaluation" onClick={() => openEvaluation(message)} disabled={!evaluationIdOf(message)}>
                                   <FontAwesomeIcon icon={faThumbsUp} />
                                 </button>
-                                <button className="HPAG-action-btn" title="Bad response">
+                                <button className="HPAG-action-btn" title="Bad response: rate it for the evaluation" onClick={() => openEvaluation(message)} disabled={!evaluationIdOf(message)}>
                                   <FontAwesomeIcon icon={faThumbsDown} />
                                 </button>
                               </div>
                             )}
                             <div className="HPAG-message-timestamp">{message.timestamp}</div>
                           </div>
+                          {showActions && evaluationIdOf(message) && (
+                            <EvaluationPrompt
+                              messageId={evaluationIdOf(message)}
+                              invite={isLastMessage}
+                              openSignal={evaluationOpen[evaluationIdOf(message)] || 0}
+                            />
+                          )}
                         </div>
                       </div>
                       {/* Render search results full-width, outside the message bubble */}

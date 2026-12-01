@@ -68,10 +68,70 @@ the frontend.
 
 ## Database and inference
 
-`src/database/schema.sql` is the only schema source. It targets `atlasai`
-explicitly and never operates on the old HPA database. It contains no migration
-ledger. Every stored point in time is Unix epoch milliseconds in a
-`BIGINT UNSIGNED ..._unix_ms` column; there are no SQL temporal column types.
+`src/database/schema.sql` is the readable picture of the whole schema. It
+targets `atlasai` explicitly and never operates on the old HPA database. Every
+stored point in time is Unix epoch milliseconds in a `BIGINT UNSIGNED ..._unix_ms`
+column; there are no SQL temporal column types.
+
+### Migrations
+
+Every database (a new one, Aurem's, HPA's) gets from the schema it has to the one
+the code expects the same way: the numbered files in `migrations/`, applied in
+order by `scripts/migrate.js` (`src/database/migrations.js`).
+
+```sh
+npm run migrate:status   # read only: the target, what is applied, what is pending, problems
+npm run migrate          # applies what is pending
+```
+
+- `0001_baseline.sql` is the whole schema as it was when migrations began; every
+  later file adds to it. A test builds a fresh database both ways and checks that
+  the migrations give exactly `schema.sql` (`npm run test:integration`, against a
+  throwaway MySQL named in `ATLASAI_MIGRATION_TEST_MYSQL`).
+- The ledger `atlasai.schema_migrations` records each migration once with the
+  SHA-256 of its file. A migration that was edited after it ran is refused; add a
+  new one instead.
+- A database made before migrations (every install up to December 2026) only gets
+  the baseline recorded, after its tables and columns are checked against it;
+  nothing in it is run. A database with only part of the baseline is refused and
+  left untouched.
+- Migrations only add. A file with `DROP`, `TRUNCATE`, `DELETE`, `UPDATE`,
+  `RENAME`, `REPLACE`, `MODIFY` or `CHANGE` is refused before anything runs, so no
+  migration can remove or rewrite data (the baseline may only set the prices of the
+  catalog rows it inserts itself).
+- One runner at a time: a MySQL named lock is held while applying.
+- `deploy/production/deploy.sh` runs `migrate apply` before the canary starts; a
+  failure stops the deploy (exit 15) while the running release keeps serving. The
+  server checks the ledger at start: it logs pending migrations loudly and reports
+  them in `/healthz` (`schemaUpToDate`, `pendingMigrations`), but it still starts.
+
+To change the schema: add `migrations/NNNN_what_it_does.sql` (the next number,
+`CREATE TABLE IF NOT EXISTS` or `ALTER TABLE ... ADD ...`), make the same change in
+`schema.sql`, and run both test suites.
+
+### Logs
+
+The server writes one JSON object per line (`src/logging/logger.js`): `time`,
+`level`, `event` (such as `HTTP_ERROR`, `REQUEST_EVENT_WRITE_FAILED`,
+`HPA_QUERY_STREAM_ERROR`, `CONVERSATION_DELETED`), `msg` and fields. `LOG_LEVEL`
+sets the lowest level written (`debug`, `info` by default, `warn`, `error`);
+`LOG_FORMAT=text` writes readable lines instead. Warnings and errors go to stderr.
+
+- Every request has an id: the `public_id` of its `request_events` row, sent back
+  as `X-Request-Id` and in every error answer (`requestId`), and carried by every
+  log line of that request.
+- An error is logged with its stack, its MySQL code and message (which names the
+  column for `WARN_DATA_TRUNCATED`), and whether its connection died (`fatal`).
+  A visitor never sees internal codes, only the request id.
+- A chat request that fails logs the step it was in (`choose_tool`, `tool`,
+  `synthesis`, `store_answer`, ...), the tool, the conversation and the run.
+- Request-log values a column cannot hold (an unknown method, a non-ASCII or
+  over-long header) are fixed or left out before the write, and the log names the
+  column and the reason, never the value.
+- Deadlocks and lock wait timeouts are retried after a short random pause; a
+  connection that died is destroyed instead of being handed to the next request.
+- No secrets and no question or answer text are logged; keys that name a
+  credential are redacted.
 
 The catalog seeds seven providers and thirty selectable models. A row's
 `reasoning_effort`, when set, is sent verbatim by the OpenAI-compatible adapter;
@@ -129,6 +189,28 @@ response finishes, so `req.requestEventId` is available to everything that runs
 while serving the request. `GET /conversations/messages` returns the ordered
 timeline the frontend renders (`type: 'message' | 'run'`), built by
 `src/http/timeline.js` from those tables.
+
+`DELETE /conversations?conversationId=<id>` erases one of the visitor's own
+conversations (GDPR): its questions and answers, runs and run events, the
+inference calls made for it, and any evaluation feedback on its answers, in one
+transaction (`ConversationRepository.deleteOwned`). Anyone else's conversation
+answers 404. Study workspaces belong to the visitor rather than one conversation
+and stay. The interface asks on the page before it deletes.
+
+### Evaluation feedback
+
+Under an answer the interface offers, optionally, to share the question and the
+answer with the AtlasAI research team and to rate them 1 to 5 for correctness,
+completeness and usefulness, with a comment (Nature Methods revision, user
+evaluation). The thumbs open the same form. One `evaluation_feedback` row per
+answer records the visitor's choice (`shared`, `declined`, `withdrawn`) and which
+consent wording they saw (`consent_text_version`); ratings and comments exist only
+on a shared row, and a withdrawal clears them. `GET`/`PUT /evaluation/feedback`
+read and save the choice for an answer in the visitor's own conversation.
+`node scripts/export-evaluation.js` exports only shared pairs (JSON lines or
+`--csv`, `--since`, and `--sample N --seed S`, which always keeps every pair rated
+1 or 2 on any scale before a seeded random fill). Declined and withdrawn rows
+never leave the database.
 
 ## Authentication and request controls
 

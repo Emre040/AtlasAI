@@ -58,7 +58,9 @@ const endpoints = Object.freeze({
   models: '/models',
   providerKeys: '/keys',
   hpaSearchResults: '/hpa-proxy/search-results',
-  hpaGeneThumbnails: '/hpa-proxy/gene-thumbnails-batch'
+  hpaGeneThumbnails: '/hpa-proxy/gene-thumbnails-batch',
+  evaluationFeedback: '/evaluation/feedback',
+  deleteConversation: '/conversations'
 });
 
 const ui = Object.freeze({

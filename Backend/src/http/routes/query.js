@@ -9,6 +9,7 @@ const { requireBoolean } = require('../../config/runtime');
 const { buildModelHistory } = require('../timeline');
 
 const { platformConfig } = require('../../policy/config');
+const { log } = require('../../logging/logger');
 const VERBOSE_DIAGNOSTICS = requireBoolean('ATLAS_VERBOSE_DIAGNOSTICS');
 const debugLog = (...args) => {
   if (VERBOSE_DIAGNOSTICS) console.log(...args);
@@ -348,6 +349,9 @@ exports.createRouter = function({ db, conversations, runs }) {
   const router = express.Router();
 
   router.post('/stream', async (req, res, next) => {
+    // Where the request is when something fails, for the error log: the step, the tool, the
+    // conversation and the run. Ids only; the question and the answers are never logged.
+    const trace = { stage: 'validate', tool: null, conversationId: null, runId: null };
     try {
       const { conversationId, query } = req.body || {};
       if (!conversationId || typeof query !== 'string' || !query.trim()) {
@@ -360,6 +364,8 @@ exports.createRouter = function({ db, conversations, runs }) {
 
       const conversation = await conversations.findOwned(conversationId, req.auth.visitorId);
       if (!conversation) return res.status(404).json({ error: 'conversation_not_found' });
+      trace.stage = 'load_history';
+      trace.conversationId = conversationId;
 
       // Init SSE
       res.set({
@@ -376,6 +382,7 @@ exports.createRouter = function({ db, conversations, runs }) {
         conversations.history(conversation.id, config.modelHistoryMessages),
         runs.listForConversation(conversation.id)
       ]);
+      trace.stage = 'store_question';
       const userMessage = await conversations.addMessage(conversation.id, 'user', query.trim());
       const callContext = {
         visitorId: req.auth.visitorId,
@@ -441,6 +448,7 @@ CRITICAL RULES:
       ];
 
       // Ask the model if any tool should be used
+      trace.stage = 'choose_tool';
       const toolCalls = await inference.withContext(
         { ...callContext, purpose: 'router' },
         () => proposeTools({ messages: base })
@@ -452,6 +460,8 @@ CRITICAL RULES:
       if (toolCalls.length > 0 && toolCalls[0]?.function?.name) {
         let toolCall = toolCalls[0];
         let toolName = toolCall.function.name;
+        trace.tool = toolName;
+        trace.stage = 'preface';
         const toolArgs = (() => { try { return JSON.parse(toolCall.function.arguments || '{}'); } catch { return {}; } })();
 
         // Pre-message (single sentence); a clarification takes seconds and speaks for itself.
@@ -462,6 +472,7 @@ CRITICAL RULES:
         );
 
         // Execute the tool and stream progress (pass the raw user query!)
+        trace.stage = 'tool';
         const toolInput = {
           res,
           db,
@@ -486,6 +497,7 @@ CRITICAL RULES:
           toolRun = await runSingleToolAndStream({ ...toolInput, toolCall, preambleText: handoverText });
         }
         run = toolRun.run;
+        trace.runId = run?.id ?? null;
         const toolResult = toolRun.execRes;
 
         // Send investigator resources BEFORE synthesis (so they appear above)
@@ -534,6 +546,7 @@ CRITICAL RULES:
 
         // Synthesize final answer from the tool's actual output
         debugLog('[SYNTH] after tool; streaming final answer');
+        trace.stage = 'synthesis';
 
         // Different synthesis styles based on tool type
         let styleSystemMessage;
@@ -645,6 +658,7 @@ if (toolName === 'clarify_hpa') {
       } else {
         // No tools: answer directly
         debugLog('[SYNTH] no tools; streaming final answer');
+        trace.stage = 'answer';
 
         const { text } = await inference.withContext(
           { ...callContext, purpose: 'answer' },
@@ -663,6 +677,7 @@ if (toolName === 'clarify_hpa') {
       }
 
       const aiText = finalText || "I'm sorry, I couldn't generate a response.";
+      trace.stage = 'store_answer';
       const assistantMessage = await conversations.addMessage(conversation.id, 'assistant', aiText, {
         parentMessageId: userMessage.id,
         inferenceCallId: finalCallId
@@ -670,15 +685,21 @@ if (toolName === 'clarify_hpa') {
       if (run) await runs.setResponseMessage(run.id, assistantMessage.id);
       await conversations.touch(conversation.id);
 
-      sse(res, { done: true });
+      // The answer's id, so the page can offer the optional evaluation prompt for it (/evaluation).
+      sse(res, { done: true, message_id: assistantMessage.publicId });
       res.end();
     } catch (err) {
       if (!res.headersSent && invalidUuid(err)) {
         return res.status(400).json({ error: 'invalid_conversation_id' });
       }
-      console.error('[HPA_QUERY_STREAM_ERROR]', err?.code || err?.message || String(err));
+      (req.log || log).error('HPA_QUERY_STREAM_ERROR', err?.message || 'Chat request failed', {
+        ...trace,
+        visitorId: req.auth?.visitorId || null,
+        streamStarted: res.headersSent,
+        error: err
+      });
       if (!res.headersSent) return next(err);
-      sse(res, { error: 'Internal Server Error' });
+      sse(res, { error: 'Internal Server Error', requestId: req.requestId || null });
       res.end();
     }
   });

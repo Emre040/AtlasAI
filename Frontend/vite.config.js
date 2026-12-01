@@ -5,7 +5,7 @@ import react from '@vitejs/plugin-react';
 // Development only: the dev server forwards the API to a local backend, so the browser sees one
 // origin and the session cookies work. The browser's Origin header is passed through unchanged
 // (changeOrigin: false) because the backend's CORS allowlist names the dev origin.
-const API_PATHS = ['/auth', '/conversations', '/query', '/models', '/keys', '/batch', '/workspaces', '/hpa-proxy', '/hpm', '/healthz'];
+const API_PATHS = ['/auth', '/conversations', '/query', '/models', '/keys', '/batch', '/workspaces', '/hpa-proxy', '/hpm', '/healthz', '/evaluation'];
 
 export default defineConfig(({ mode }) => {
     const isLib = mode === "lib";

@@ -141,6 +141,15 @@ if ! flock --nonblock "${canonical_data_local}/.sync.lock" node scripts/build-hp
   echo "[deploy] HPA database build incomplete or already running; see ${log_root}/${sha}.hpa-duckdb.log" >&2
 fi
 
+# Bring the database schema in step with this release before any of its code runs
+# (Backend/migrations, ledger atlasai.schema_migrations; see src/database/migrations.js).
+# Migrations only add; a refusal or a failure stops the deploy here, before the canary, so the
+# running release keeps serving and nothing is switched.
+if ! node scripts/migrate.js apply >"${log_root}/${sha}.migrate.log" 2>&1; then
+  echo "[deploy] Database migrations failed or were refused; see ${log_root}/${sha}.migrate.log" >&2
+  exit 15
+fi
+
 if ss -H -ltn "sport = :${canary_port}" | grep -q .; then
   exit 9
 fi

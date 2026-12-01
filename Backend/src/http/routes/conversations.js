@@ -2,6 +2,7 @@
 
 const express = require('express');
 const { buildTimeline } = require('../timeline');
+const { log } = require('../../logging/logger');
 
 function invalidUuid(error) {
   return error instanceof TypeError && error.message === 'Invalid UUID.';
@@ -32,6 +33,26 @@ function createRouter({ conversations, runs }) {
       try {
         return res.json(await conversations.list(req.auth.visitorId));
       } catch (error) {
+        return next(error);
+      }
+    })
+    // DELETE /conversations?conversationId=<uuid>: the visitor erases one of their conversations
+    // and everything that holds its text (ConversationRepository.deleteOwned). Only the owner can;
+    // anyone else gets 404, the same answer as for a conversation that does not exist.
+    .delete(async (req, res, next) => {
+      try {
+        const conversationId = String(req.query?.conversationId || '').trim();
+        if (!conversationId) return res.status(400).json({ error: 'conversation_id_required' });
+        const removed = await conversations.deleteOwned(conversationId, req.auth.visitorId);
+        if (!removed) return res.status(404).json({ error: 'conversation_not_found' });
+        (req.log || log).info('CONVERSATION_DELETED', 'A visitor deleted a conversation', {
+          conversationId,
+          visitorId: req.auth.visitorId,
+          removed
+        });
+        return res.json({ deleted: true, conversationId, removed });
+      } catch (error) {
+        if (invalidUuid(error)) return res.status(400).json({ error: 'invalid_conversation_id' });
         return next(error);
       }
     });

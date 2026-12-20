@@ -106,9 +106,11 @@ at the atlas front page and answer none.
 **Ambiguous wording.** Three questions leave a term open that the atlas records in
 more than one way. AtlasAI picks one meaning without saying so: 0 of 3. The same
 three questions written explicitly: 3 of 3 complete, where no other setup
-completes any. In the product a clarifying step runs before ASO; the
-benchmark protocol asks each question once, without follow-up, so that step is
-not exercised.
+completes any. In a conversation the controller is instructed to ask first when
+a definition that the question leaves open would change the result
+(`clarify_hpa`). The benchmark protocol asks each question once, without
+follow-up, so that step is not exercised here; it is evaluated in
+[ambiguity](../ambiguity/README.md).
 
 ## How to read the rest
 

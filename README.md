@@ -87,7 +87,7 @@ AtlasAI/
 │   ├── scripts/build-hpa-duckdb.js  # loads the release into one DuckDB file beside the TSVs
 │   ├── scripts/manual/              # manual agent runners
 │   └── tests/unit/                  # the backend test suite (node --test)
-├── Frontend/                        # React app (Create React App); see Frontend/README.md
+├── Frontend/                        # React app (Vite); see Frontend/README.md
 ├── .github/workflows/               # tests on every push to main that touches Backend/, then the release webhook
 ├── AUTHORS.md · CITATION.cff · CODE_OF_CONDUCT.md · CONTRIBUTING.md · SECURITY.md
 └── LICENSE · NOTICE                 # Apache License 2.0
@@ -99,12 +99,14 @@ releases, the study orchestrator, provenance, and deployment.
 
 ## Benchmarks
 
-[benchmark/](benchmark/README.md) holds four benchmarks with their questions,
-references, execution notes and every recorded run: the 45-question system
-benchmark (AtlasAI against the same models over the atlas's MCP server and
-over SQL), and one benchmark each for the search agent (236 questions), the
-investigator (30) and the reader against open web tools (20). The three
-agent benchmarks are scored by code against references.
+[benchmark/](benchmark/README.md) holds the benchmarks with their questions,
+references, execution notes and recorded runs: the 45-question system benchmark
+(AtlasAI against the same models over the atlas's MCP server and over SQL), the
+ambiguity evaluation (16 pairs of an ambiguous and an explicit question, with
+its development set), and one benchmark each for the search agent (236
+questions), the investigator (30) and the reader against open web tools (20).
+The three agent benchmarks are scored by code against references. The folder
+also holds the table of the questions that users of the public interface shared.
 
 ## Demo
 
@@ -118,7 +120,7 @@ npm install
 npm test
 ```
 
-Expected output ends with `# tests 245`, `# pass 245`, `# fail 0`. Expected run time is about
+Expected output ends with `# tests 289`, `# pass 289`, `# fail 0`. Expected run time is about
 ten seconds on an ordinary desktop.
 
 A full study runs against the published Human Protein Atlas release. `scripts/sync-hpa-data.js`

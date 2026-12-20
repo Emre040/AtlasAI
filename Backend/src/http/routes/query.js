@@ -84,9 +84,12 @@ async function streamChatCompletion(request = {}, { onToken } = {}) {
 
   let fullText = '';
   let cutAtMarkup = false;
+  let finishReason = null;
 
   for await (const part of stream) {
-    const delta = part?.choices?.[0]?.delta?.content || '';
+    const choice = part?.choices?.[0];
+    if (choice?.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice?.delta?.content || '';
     if (delta && !cutAtMarkup) {
       const candidate = fullText + delta;
       const markupIndex = findToolCallMarkup(candidate);
@@ -105,8 +108,124 @@ async function streamChatCompletion(request = {}, { onToken } = {}) {
     }
   }
 
-  // Token usage is recorded by the gateway in inference_calls; callers only need the text.
-  return { text: fullText };
+  // Token usage is recorded by the gateway in inference_calls; callers use text and finishReason.
+  return { text: fullText, finishReason };
+}
+
+const RETRY_NO_TOOL_REMINDER =
+  'The previous synthesis attempt ended without a text answer. Do not attempt any tool or function call. ' +
+  'Write the final plain-text answer directly from the provided context and tool output.';
+
+// Synthesis and direct-answer calls have no tools registered, so their system prompt omits the
+// router's tool-selection imperatives that can prompt models (such as Gemini) to emit a
+// MALFORMED_FUNCTION_CALL finish reason with no text.
+function buildAnswerSystemPrompt(replyContext = null) {
+  let content =
+    `You are AtlasAI, a helpful assistant for exploring The Human Protein Atlas.\n\n` +
+    `SCOPE: You only help with the Human Protein Atlas and the biology it covers: genes, proteins, tissues, cells, diseases, and the atlas's data and methods. A greeting, thanks or a question about what you can do gets a short reply. Any other request (general knowledge, news or politics, recipes, coding, anything unrelated to the atlas) gets only this reply: "${orchestrator.OUT_OF_SCOPE_REPLY}"\n\n` +
+    `OUTPUT RULE: Tools are not available in this step. Do not call, invoke, or emit any tool or function call. Write the final user-facing answer directly in plain text.`;
+  if (replyContext) {
+    content += `\n\nIMPORTANT CONTEXT: The user is asking specifically about the gene ${replyContext.geneName} (${replyContext.ensg}). Focus your response on this gene. You can find detailed information at https://www.proteinatlas.org/${replyContext.ensg}`;
+  }
+  return content;
+}
+
+function buildPlainToolMessages({ answerBase, styleSystemMessage, toolResult }) {
+  const toolPayload = toolResult?.summary_md || JSON.stringify(toolResult?.result || { status: 'ok', message: 'Tool executed successfully.' });
+  return [
+    ...answerBase,
+    { role: 'system', content: styleSystemMessage },
+    { role: 'user', content: `Tool output:\n${toolPayload}` }
+  ];
+}
+
+// First synthesis attempt keeps the exact message layout of v1.1.0 (`base`), so every answer that
+// succeeded in the evaluated release is produced identically. Only the retry (triggered when
+// attempt 1 returns empty text, e.g. finish_reason malformed_function_call) switches to
+// `answerBase` (without router tool-selection imperatives) and plain-text tool output.
+function buildSynthesisMessages({ base, answerBase, styleSystemMessage, toolCall, toolResult, supportsToolRoleMessages }) {
+  const retryMessages = buildPlainToolMessages({ answerBase, styleSystemMessage, toolResult });
+  if (!supportsToolRoleMessages) {
+    const primaryMessages = buildPlainToolMessages({ answerBase: base, styleSystemMessage, toolResult });
+    return { primaryMessages, retryMessages };
+  }
+  const toolRoleMessages = [
+    ...base,
+    {
+      role: 'assistant',
+      content: null, // per spec when tool_calls present
+      tool_calls: [toolCall] // only echo the executed tool call
+    },
+    {
+      role: 'tool',
+      tool_call_id: toolCall.id, // link to the tool call id
+      content: JSON.stringify({
+        status: toolResult?.status || 'ok',
+        summary_md: toolResult?.summary_md || null,
+        result: toolResult?.result || null
+      })
+    },
+    { role: 'system', content: styleSystemMessage }
+  ];
+  return { primaryMessages: toolRoleMessages, retryMessages };
+}
+
+function fallbackTextForTool(toolName, toolResult) {
+  const inner = toolResult?.result || toolResult || {};
+  if (toolName === 'clarify_hpa') {
+    return inner.reason
+      ? `${inner.reason} Please answer the questions below so I can continue.`
+      : 'Please answer the questions below so I can continue.';
+  }
+  const candidate = [inner.summary_md, inner.answer, toolResult?.summary_md]
+    .find(value => typeof value === 'string' && value.trim());
+  return candidate ? candidate.trim() : '';
+}
+
+async function streamAnswerWithRetry({
+  messages,
+  retryMessages = messages,
+  fallbackText = '',
+  streamFn = streamChatCompletion,
+  onToken,
+  logger = log,
+  toolName = null,
+  purpose = 'synthesis'
+}) {
+  const first = await streamFn({ messages }, { onToken });
+  const firstText = (first?.text || '').trim();
+  if (firstText) {
+    return { text: firstText, finishReason: first?.finishReason || null, retried: false, usedFallback: false };
+  }
+
+  logger.warn('SYNTHESIS_EMPTY_RETRY', 'Synthesis returned no text; retrying without tool calls', {
+    purpose,
+    tool: toolName,
+    finishReason: first?.finishReason || null
+  });
+
+  const secondMessages = [
+    ...retryMessages,
+    { role: 'system', content: RETRY_NO_TOOL_REMINDER }
+  ];
+  const second = await streamFn({ messages: secondMessages }, { onToken });
+  const secondText = (second?.text || '').trim();
+  if (secondText) {
+    return { text: secondText, finishReason: second?.finishReason || null, retried: true, usedFallback: false };
+  }
+
+  const safeFallback = typeof fallbackText === 'string' ? fallbackText.trim() : '';
+  if (safeFallback) {
+    logger.warn('SYNTHESIS_FALLBACK_SUMMARY', 'Retry returned no text; using tool summary fallback', {
+      purpose,
+      tool: toolName,
+      finishReason: second?.finishReason || null
+    });
+    onToken?.(safeFallback);
+    return { text: safeFallback, finishReason: second?.finishReason || null, retried: true, usedFallback: true };
+  }
+
+  return { text: '', finishReason: second?.finishReason || null, retried: true, usedFallback: false };
 }
 
 // DeepSeek models on the Chat Completions API sometimes emit their native tool-call markup
@@ -462,9 +581,15 @@ CRITICAL RULES:
         debugLog('[REPLY] User asking about gene:', replyContext.geneName, replyContext.ensg);
       }
 
+      const modelHistory = buildModelHistory(historyRows, conversationRuns);
       const base = [
         { role: 'system', content: systemContent },
-        ...buildModelHistory(historyRows, conversationRuns),
+        ...modelHistory,
+        { role: 'user', content: userQueryForAI }
+      ];
+      const answerBase = [
+        { role: 'system', content: buildAnswerSystemPrompt(replyContext) },
+        ...modelHistory,
         { role: 'user', content: userQueryForAI }
       ];
 
@@ -616,37 +741,14 @@ if (toolName === 'clarify_hpa') {
             "If zero results, explain that the specific filter combination returned no matches and suggest adjusting the query.";
         }
 
-        let finalMessages;
-        if (!getActiveModel().supportsToolRoleMessages) {
-          // Gemini OpenAI-compat does not reliably accept tool_call/tool role messages.
-          const toolPayload = toolResult?.summary_md || JSON.stringify(toolResult.result || { status: 'ok', message: 'Tool executed successfully.' });
-          finalMessages = [
-            ...base,
-            { role: 'system', content: styleSystemMessage },
-            { role: 'user', content: `Tool output:\n${toolPayload}` }
-          ];
-        } else {
-          // Standard OpenAI tool-call synthesis
-          // IMPORTANT: Only include the single tool call we actually executed (not all proposed calls)
-          finalMessages = [
-            ...base,
-            {
-              role: 'assistant',
-              content: null, // per spec when tool_calls present
-              tool_calls: [toolCall]         // only echo the executed tool call
-            },
-            {
-              role: 'tool',
-              tool_call_id: toolCall.id,     // link to the tool call id
-              content: JSON.stringify({
-                status: toolResult?.status || 'ok',
-                summary_md: toolResult?.summary_md || null,
-                result: toolResult?.result || null
-              }),
-            },
-            { role: 'system', content: styleSystemMessage }
-          ];
-        }
+        const { primaryMessages, retryMessages } = buildSynthesisMessages({
+          base,
+          answerBase,
+          styleSystemMessage,
+          toolCall,
+          toolResult,
+          supportsToolRoleMessages: Boolean(getActiveModel().supportsToolRoleMessages)
+        });
 
         let text;
         if (toolName === 'dictionary_expert_hpa' && toolResult?.result?.mode === 'reader') {
@@ -658,10 +760,15 @@ if (toolName === 'clarify_hpa') {
         } else {
           ({ text } = await inference.withContext(
             { ...callContext, purpose: 'synthesis', runId: run.id },
-            () => streamChatCompletion(
-              { messages: finalMessages },
-              { onToken: (delta) => sse(res, { token: delta }) }
-            )
+            () => streamAnswerWithRetry({
+              messages: primaryMessages,
+              retryMessages,
+              fallbackText: fallbackTextForTool(toolName, toolResult),
+              onToken: (delta) => sse(res, { token: delta }),
+              logger: req.log || log,
+              toolName,
+              purpose: 'synthesis'
+            })
           ));
         }
         finalText = (text || '').trim();
@@ -681,17 +788,19 @@ if (toolName === 'clarify_hpa') {
         debugLog('[SYNTH] no tools; streaming final answer');
         trace.stage = 'answer';
 
+        const directStyleMessage = { role: 'system', content: `Provide a concise, polite final answer. Do not mention tools or making a plan. If the request is outside the scope above, reply only with: "${orchestrator.OUT_OF_SCOPE_REPLY}"` };
+        const directMessages = [...base, directStyleMessage];
+        const directRetryMessages = [...answerBase, directStyleMessage];
         const { text } = await inference.withContext(
           { ...callContext, purpose: 'answer' },
-          () => streamChatCompletion(
-            {
-              messages: [
-                ...base,
-                { role: 'system', content: `Provide a concise, polite final answer. Do not mention tools or making a plan. If the request is outside the scope above, reply only with: "${orchestrator.OUT_OF_SCOPE_REPLY}"` }
-              ]
-            },
-            { onToken: (delta) => sse(res, { token: delta }) }
-          )
+          () => streamAnswerWithRetry({
+            messages: directMessages,
+            retryMessages: directRetryMessages,
+            onToken: (delta) => sse(res, { token: delta }),
+            logger: req.log || log,
+            toolName: null,
+            purpose: 'answer'
+          })
         );
         finalText = (text || '').trim();
         finalCallId = callContext.callIds.at(-1) ?? null;
@@ -728,3 +837,8 @@ if (toolName === 'clarify_hpa') {
   // (Optional) add a non-stream endpoint if needed; mirror the same logic.
   return router;
 };
+
+exports.buildAnswerSystemPrompt = buildAnswerSystemPrompt;
+exports.buildSynthesisMessages = buildSynthesisMessages;
+exports.fallbackTextForTool = fallbackTextForTool;
+exports.streamAnswerWithRetry = streamAnswerWithRetry;

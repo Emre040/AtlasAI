@@ -3,6 +3,7 @@
 const path = require('path');
 const express = require('express');
 const orchestrator = require('../../system/orchestrator');
+const { ANSWERED_PREFIX } = require('../../system/agents/clarify');
 const { reportFigureArtifacts } = require('../../system/aso/reportFigures');
 const { inference, getActiveModel } = require('../../inference/gateway');
 const { requireBoolean } = require('../../config/runtime');
@@ -151,18 +152,40 @@ function initToolCallCollector() {
   };
 }
 
+// Single source of truth for when to ask the user instead of running a data agent.
+const CLARIFY_RULE = `ALWAYS check FIRST whether the user's request is underspecified or ambiguous in a way that materially changes which genes, tissues, values, or cohorts would be returned. If ANY key biological or analytical definition is left unstated (for example: which specific tissue, organ sub-region, or cell type; RNA vs protein level; which specificity category or cut-off; which cancer subtype/cohort or prognostic direction; which compartment or dataset definition), call clarify_hpa FIRST instead of guessing and running a search or study.
+   Do NOT call clarify_hpa if the user already states the specific tissue/cohort, data level/metric, and criterion, or asks for an overview of one specific gene, or asks a definition/histology/about-HPA question, or is replying to a questionnaire ("${ANSWERED_PREFIX}"). Never call clarify_hpa more than once for the same request.`;
+
+function isQuestionnaireAnswer(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      return typeof messages[i].content === 'string' && messages[i].content.trimStart().startsWith(ANSWERED_PREFIX);
+    }
+  }
+  return false;
+}
+
 /* ---------------- 1) Ask the model if it wants tools ---------------- */
 
 async function proposeTools({ messages }) {
   debugLog('[TOOLS] propose → model');
   const coll = initToolCallCollector();
+  const answeringQuestionnaire = isQuestionnaireAnswer(messages);
+  const tools = answeringQuestionnaire
+    ? orchestrator.getToolSpecs().filter(t => t?.function?.name !== 'clarify_hpa')
+    : orchestrator.getToolSpecs();
 
   const stream = await inference.chat.completions.create({
     messages: [
       ...messages,
       {
         role: 'system',
-content: `Choose the right tool:
+content: `Choose the right tool.
+
+STEP 1 - CHECK FOR AMBIGUITY FIRST:
+(5) clarify_hpa - ${CLARIFY_RULE}
+
+STEP 2 - IF THE REQUEST IS CLEAR AND SPECIFIED (OR ANSWERING A QUESTIONNAIRE), CHOOSE AMONG TOOLS 1-4:
 (1) deep_research_hpa - for ANY search including:
     - New searches
     - Filtering previous results ("how many of these are in brain", "which ones are kinases", "is BRCA1 in that list")
@@ -187,11 +210,12 @@ CRITICAL RULES:
 - If user asks to FILTER, COUNT, or REFINE previous results with ANY new constraint, use deep_research_hpa.
 - NEVER make up numbers or guess counts - ALWAYS search.
 - NEVER answer "what is X" or definition questions yourself - ALWAYS use dictionary_expert_hpa.
-- If user asks for charts, plots, comparisons, or multi-step expression analysis, use aso_hpa.
+- If Step 1 applies (a key biological or analytical choice is unstated and changes the answer), ALWAYS call clarify_hpa instead of guessing.
+- Otherwise, if user asks for charts, plots, comparisons, or multi-step expression analysis, use aso_hpa.
 - A request outside the Human Protein Atlas and the biology it covers gets no tool (see SCOPE).` }
     ],
     stream: true,
-    tools: orchestrator.getToolSpecs(),
+    tools,
     tool_choice: 'auto'
   });
 
@@ -400,7 +424,7 @@ let systemContent = `You are AtlasAI, a helpful assistant for exploring The Huma
 
 SCOPE: You only help with the Human Protein Atlas and the biology it covers: genes, proteins, tissues, cells, diseases, and the atlas's data and methods. A greeting, thanks or a question about what you can do gets a short reply. Any other request (general knowledge, news or politics, recipes, coding, anything unrelated to the atlas) gets no tool and only this reply: "${orchestrator.OUT_OF_SCOPE_REPLY}"
 
-TOOL USAGE RULES:
+TOOL USAGE RULES (check rule 5 clarify_hpa FIRST before choosing tools 1-4):
 1. deep_research_hpa: Use for ANY search query including:
    - New searches ("find liver-enriched genes")
    - Filtering/refining previous results ("how many of these are in brain", "which ones are not detected in heart")
@@ -420,11 +444,7 @@ TOOL USAGE RULES:
    - Multi-gene multi-tissue analysis ("expression of TP53, BRCA1, EGFR across 5 tissues")
    - Any request needing measurements, ranking, and visualization
    - deep_research_hpa runs ONE atlas search: every gene matching categories the search filters on. A request that also ranks genes or asks for the top, most or best ones (by a value or by specificity), applies a cut-off to a measured value, or compares gene sets is a study: use aso_hpa
-5. clarify_hpa: ONLY when the request can be read in ways that change what would be done AND no reasonable default exists:
-   - which tissue or cell type ("genes expressed in the gut": which tissue?)
-   - RNA or protein level; tissue enriched, enhanced or merely detected
-   - which cancer cohort; a list, a count or a figure
-   Never for a request that names its tissue, level and output. Never more than once for the same request.
+5. clarify_hpa: ${CLARIFY_RULE}
 
 QUESTIONNAIRE ANSWERS: a user message that starts with "The user just answered a questionnaire" carries the answers to the
 questions clarify_hpa asked. Take the original request from the earlier user message, apply the answers, and call the right
@@ -433,7 +453,8 @@ tool among 1-4 with the combined request. Never call clarify_hpa in reply to ans
 CRITICAL RULES:
 - NEVER make up numbers or statistics. If the user asks "how many" or wants to filter results, you MUST use deep_research_hpa to get the actual count.
 - NEVER answer definition or histology questions from your own knowledge. ALWAYS use dictionary_expert_hpa for topics like "what is X", tissue structure, cancer types, or cell biology concepts.
-- If the user asks for charts, plots, expression comparisons, or multi-step analysis, use aso_hpa.`;
+- FIRST check if a key biological or analytical definition is left unstated (rule 5): if so, call clarify_hpa BEFORE deep_research_hpa or aso_hpa.
+- Otherwise, if the user asks for charts, plots, expression comparisons, or multi-step analysis, use aso_hpa.`;
 
 
       if (replyContext) {

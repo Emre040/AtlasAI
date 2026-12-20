@@ -129,10 +129,9 @@ const defs = [
   {
     name: 'clarify_hpa',
     description:
-      'Ask the user what an ambiguous request means, with up to three multiple-choice questions shown as cards. ' +
-      'ONLY when the request can be read in ways that change what would be done (which tissue or cell type, RNA or protein, ' +
-      'tissue enriched vs enhanced vs detected, which cancer cohort, a list vs a count vs a figure) AND no reasonable default exists. ' +
-      'Never for a request that names its tissue, level and output, and never when the user is answering a questionnaire.',
+      'Ask the user up to three short multiple-choice questions to resolve an ambiguous or underspecified request BEFORE calling any data agent. ' +
+      'Call this FIRST whenever a key biological or analytical choice (specific tissue/sub-region/cell type, RNA vs protein, specificity tier/cut-off, cancer cohort, or dataset/comparison definition) is left unstated and materially changes the result. ' +
+      'Do NOT call when those criteria are already specified, for a single-gene overview, for a definition/histology/about-HPA question, or when the user is answering a questionnaire.',
     parameters: {
       type: 'object',
       properties: {
